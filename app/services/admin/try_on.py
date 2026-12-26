@@ -12,12 +12,14 @@ from sqlalchemy.orm import Session
 from app.utils.dates import utc
 from app.models.try_on import CreditEvent, TryOn
 from app.services.providers import get_provider
-from app.utils.cache import Cache
+from app.utils.cache import Cache, get_or_set
 from app.utils.custom_response import error_response, success_response
 from app.utils.failures import Failure
 from app.utils.settings import settings
 
 TARGET_SECONDS = 45  # Product requirement: three quarters finish within 45 seconds
+STATS_CACHE_SECONDS = 60     # The statistics are heavy aggregates; a minute's delay is fine
+ACCOUNT_CACHE_SECONDS = 30   # Clothsy's balance
 
 
 def _admin_job(job: TryOn, now: datetime) -> dict:
@@ -75,6 +77,24 @@ async def list_try_ons(
 
 async def try_on_stats(db: Session, cache: Cache, days: int = 7):
     days = min(max(1, days), 90)
+
+    async def load():
+        return await _compute_stats(db, cache, days)
+
+    data = await get_or_set(cache, f"admin:stats:v1:{days}", STATS_CACHE_SECONDS, load)
+    # Today's site-wide usage is a live counter: never served from the statistics cache.
+    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    data["today"] = {
+        "global_used": await cache.read_counter(f"quota:global:{today}"),
+        "global_limit": settings.TRYON_GLOBAL_DAILY_LIMIT,
+        "mode": settings.photo_mode,
+    }
+    return success_response(
+        status_code=status.HTTP_200_OK, message="Try-on statistics retrieved successfully.", data=data
+    )
+
+
+async def _compute_stats(db: Session, cache: Cache, days: int) -> dict:
     today = datetime.now(timezone.utc).date()
     start = datetime.combine(today - timedelta(days=days - 1), time.min, timezone.utc)
 
@@ -137,33 +157,24 @@ async def try_on_stats(db: Session, cache: Cache, days: int = 7):
         .group_by(TryOn.failure_code)
     ).all()
 
-    global_used = await cache.read_counter(f"quota:global:{today.strftime('%Y%m%d')}")
     totals = {k: sum(s[k] for s in series) for k in ("started", "ready", "failed", "timed_out", "credits_spent", "credits_returned", "credits_used")}
 
-    return success_response(
-        status_code=status.HTTP_200_OK,
-        message="Try-on statistics retrieved successfully.",
-        data={
-            "days": days,
-            "series": series,
-            "totals": totals,
-            "failures_by_code": {code or "UNKNOWN": count for code, count in failures},
-            "speed": {
-                "finished": durations.finished,
-                "average_seconds": round(float(durations.avg), 1) if durations.avg is not None else None,
-                "within_target_share": round(durations.fast / durations.finished, 3) if durations.finished else None,
-                "target_seconds": TARGET_SECONDS,
-            },
-            "today": {
-                "global_used": global_used,
-                "global_limit": settings.TRYON_GLOBAL_DAILY_LIMIT,
-                "mode": settings.photo_mode,
-            },
+    return {
+        "days": days,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "series": series,
+        "totals": totals,
+        "failures_by_code": {code or "UNKNOWN": count for code, count in failures},
+        "speed": {
+            "finished": durations.finished,
+            "average_seconds": round(float(durations.avg), 1) if durations.avg is not None else None,
+            "within_target_share": round(durations.fast / durations.finished, 3) if durations.finished else None,
+            "target_seconds": TARGET_SECONDS,
         },
-    )
+    }
 
 
-async def clothsy_account():
+async def clothsy_account(cache: Cache):
     provider = get_provider()
     if provider is None:
         return success_response(
@@ -171,16 +182,21 @@ async def clothsy_account():
             message="Clothsy is not connected.",
             data={"mode": settings.photo_mode, "connected": False, "credits": None, "scope": None},
         )
-    try:
+
+    async def load():
         account = await provider.account()
-    except Failure as failure:
+        return {
+            "mode": settings.photo_mode, "connected": True,
+            "credits": account.get("credits"), "scope": account.get("scope"),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    try:
+        data = await get_or_set(cache, "admin:clothsy-account:v1", ACCOUNT_CACHE_SECONDS, load)
+    except Failure as failure:  # Errors are never cached
         return error_response(
             status_code=status.HTTP_502_BAD_GATEWAY,
             message="Could not read the Clothsy account.",
             data={"code": failure.code},
         )
-    return success_response(
-        status_code=status.HTTP_200_OK,
-        message="Clothsy account retrieved successfully.",
-        data={"mode": settings.photo_mode, "connected": True, "credits": account.get("credits"), "scope": account.get("scope")},
-    )
+    return success_response(status_code=status.HTTP_200_OK, message="Clothsy account retrieved successfully.", data=data)

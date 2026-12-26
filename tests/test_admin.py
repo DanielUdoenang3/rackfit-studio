@@ -242,7 +242,8 @@ async def test_clothsy_account(client, redis_cache, super_admin, live):
     with respx.mock() as router:
         router.get(f"{CLOTHSY}/account").mock(return_value=httpx.Response(200, json={"credits": 97, "scope": "tryon"}))
         data = (await client.get("/api/v1/admin/clothsy/account", headers=headers)).json()["data"]
-    assert data == {"mode": "live", "connected": True, "credits": 97, "scope": "tryon"}
+    assert {k: data[k] for k in ("mode", "connected", "credits", "scope")} == {"mode": "live", "connected": True, "credits": 97, "scope": "tryon"}
+    assert data["checked_at"]
 
 
 async def test_clothsy_account_when_simulated(client, redis_cache, super_admin, simulated):

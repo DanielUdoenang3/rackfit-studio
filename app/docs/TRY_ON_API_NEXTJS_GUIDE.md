@@ -175,7 +175,8 @@ Every JSON reply has the same shape.
 - `data.code` is one of the 20 codes in the [error table](#error-codes). Use it for logic.
 - `data.retryable: true` → show a "Try again" button.
 - `data.retry_after_seconds` is only present sometimes. When present, the `Retry-After` header is set too.
-- Every JSON reply carries `Cache-Control: no-store`.
+- Every try-on, photo-status and session-media reply carries `Cache-Control: no-store`.
+  Only product replies may be cached (see [List products](#1-list-products)).
 
 ### TypeScript types
 
@@ -313,10 +314,23 @@ There is **nothing to manage in JavaScript**. The session is an HttpOnly cookie 
 **Endpoint:** `GET /api/v1/products`, no authentication. Cached on the server for up to
 5 minutes; admin changes show up at once.
 
+**HTTP caching.** Product replies (list and single) carry an `ETag` and
+`Cache-Control: public, max-age=60, stale-while-revalidate=300`. Browsers reuse them for a
+minute, then ask again with `If-None-Match`; if nothing changed the API answers
+**`304 Not Modified`** with no body, and the browser uses its copy. `fetch` does this for you
+when called with `cache: 'default'` (the product helpers below do; the try-on helpers keep
+`no-store`).
+
+In a Server Component you can also use Next.js caching, e.g.
+`fetch(url, { next: { revalidate: 60 } })`. Never cache try-on, photo-status or
+session-media replies: they are personal and always sent with `Cache-Control: no-store`.
+
 ```typescript
 import type { Product } from './try-on-types';
 
-export const getProducts = () => request<{ products: Product[]; total: number }>('/products');
+export const getProducts = () =>
+  request<{ products: Product[]; total: number }>('/products', { cache: 'default' });
+export const getProduct = (id: string) => request<Product>(`/products/${id}`, { cache: 'default' });
 ```
 
 **Response (200)**

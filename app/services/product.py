@@ -1,20 +1,30 @@
 """
 Public product catalogue, read by the shop frontend, plus the variant lookup used by try-on.
 """
-import json
-from typing import Optional, Tuple
+from dataclasses import asdict, dataclass
+from typing import Optional
 
 from fastapi import status
 from sqlalchemy.orm import Session, selectinload
 
 from app.utils.dates import utc
 from app.models.product import Product, ProductColourway
-from app.utils.cache import Cache
+from app.utils.cache import Cache, get_or_set
 from app.utils.custom_response import error_response, success_response
 from app.utils.failures import Failure
 
-CATALOGUE_CACHE_KEY = "catalogue:public:v1"
-CATALOGUE_CACHE_SECONDS = 300
+# Cache keys. Bump the version when the cached shape changes.
+CATALOGUE_CACHE_KEY = "catalogue:list:v2"
+CATALOGUE_CACHE_SECONDS = 300            # Admin changes clear these at once anyway
+MISSING_CACHE_SECONDS = 60               # "Not found" answers
+
+
+def _product_cache_key(slug: str) -> str:
+    return f"catalogue:product:v2:{slug}"
+
+
+def _variants_cache_key(slug: str) -> str:
+    return f"catalogue:variants:v2:{slug}"
 
 
 def serialize_colourway(colourway: ProductColourway, product: Product, admin: bool = False) -> dict:
@@ -75,14 +85,11 @@ def _active_products(db: Session):
     )
 
 
-async def get_public_products(db: Session, cache: Cache):
-    cached = await cache.get(CATALOGUE_CACHE_KEY)
-    if cached:
-        products = json.loads(cached)
-    else:
-        products = [serialize_product(p) for p in _active_products(db)]
-        await cache.set(CATALOGUE_CACHE_KEY, json.dumps(products), CATALOGUE_CACHE_SECONDS)
+async def get_public_products(db: Session, cache: Cache) -> dict:
+    async def load():
+        return [serialize_product(p) for p in _active_products(db)]
 
+    products = await get_or_set(cache, CATALOGUE_CACHE_KEY, CATALOGUE_CACHE_SECONDS, load)
     return success_response(
         status_code=status.HTTP_200_OK,
         message="Products retrieved successfully.",
@@ -90,50 +97,84 @@ async def get_public_products(db: Session, cache: Cache):
     )
 
 
-def _product_cache_key(slug: str) -> str:
-    return f"catalogue:product:v1:{slug}"
-
-
-async def get_public_product(slug: str, db: Session, cache: Cache):
-    key = _product_cache_key(slug)
-    cached = await cache.get(key)
-    if cached:
-        data = json.loads(cached)
-    else:
+async def get_public_product(slug: str, db: Session, cache: Cache) -> dict:
+    async def load():
         product = (
             db.query(Product)
             .options(selectinload(Product.colourways))
             .filter(Product.slug == slug, Product.is_active.is_(True))
             .first()
         )
-        if product is None:
-            return error_response(status_code=status.HTTP_404_NOT_FOUND, message="Product not found.")
-        data = serialize_product(product)
-        await cache.set(key, json.dumps(data), CATALOGUE_CACHE_SECONDS)
+        return serialize_product(product) if product else None
 
+    data = await get_or_set(cache, _product_cache_key(slug), CATALOGUE_CACHE_SECONDS, load, MISSING_CACHE_SECONDS)
+    if data is None:
+        return error_response(status_code=status.HTTP_404_NOT_FOUND, message="Product not found.")
     return success_response(status_code=status.HTTP_200_OK, message="Product retrieved successfully.", data=data)
 
 
 async def invalidate_catalogue(cache: Cache, *slugs: str) -> None:
-    """Clears the cached product list and the cached copies of the given products."""
-    await cache.delete(CATALOGUE_CACHE_KEY, *(_product_cache_key(slug) for slug in slugs if slug))
+    """Clears the cached product list and every cached copy of the given products."""
+    keys = [CATALOGUE_CACHE_KEY]
+    for slug in slugs:
+        if slug:
+            keys += [_product_cache_key(slug), _variants_cache_key(slug)]
+    await cache.delete(*keys)
 
 
-def resolve_variant(db: Session, variant_id: Optional[str]) -> Tuple[Product, ProductColourway]:
+# ─── Variant lookup for photo try-on ────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Variant:
+    """Everything a try-on needs to know about a product colour, cached as plain data."""
+    product_slug: str
+    product_name: str
+    colour_slug: str
+    colour_label: str
+    colourway_id: str
+    garment_image_url: str
+    garment_image_version: Optional[str]
+
+    @property
+    def variant_id(self) -> str:
+        return f"{self.product_slug}.{self.colour_slug}"
+
+    @property
+    def title(self) -> str:
+        return f"{self.product_name}, {self.colour_label}"[:120]
+
+
+async def resolve_variant(db: Session, cache: Cache, variant_id: Optional[str]) -> Variant:
     """
-    Finds the product and colourway for "product.colour". Refuses anything that cannot be
-    tried on. The garment picture is found from the database, never from request text.
+    Finds the product colour for "product.colour" and refuses anything that cannot be tried on.
+    The garment picture comes from the database (via the cache), never from request text.
     """
     if not variant_id or variant_id.count(".") != 1:
         raise Failure("PRODUCT_UNAVAILABLE")
     product_slug, colour_slug = variant_id.split(".")
-    colourway = (
-        db.query(ProductColourway)
-        .join(Product)
-        .options(selectinload(ProductColourway.product))
-        .filter(Product.slug == product_slug, ProductColourway.slug == colour_slug)
-        .first()
-    )
-    if colourway is None or not photo_try_on_offered(colourway.product, colourway):
+    if not product_slug or not colour_slug or len(variant_id) > 129:
         raise Failure("PRODUCT_UNAVAILABLE")
-    return colourway.product, colourway
+
+    async def load():
+        product = (
+            db.query(Product)
+            .options(selectinload(Product.colourways))
+            .filter(Product.slug == product_slug)
+            .first()
+        )
+        if product is None:
+            return None
+        return {
+            c.slug: asdict(Variant(
+                product_slug=product.slug, product_name=product.name, colour_slug=c.slug,
+                colour_label=c.label, colourway_id=c.id, garment_image_url=c.garment_image_url,
+                garment_image_version=c.garment_image_version,
+            ))
+            for c in product.colourways
+            if photo_try_on_offered(product, c)
+        }
+
+    offered = await get_or_set(cache, _variants_cache_key(product_slug), CATALOGUE_CACHE_SECONDS, load, MISSING_CACHE_SECONDS)
+    if not offered or colour_slug not in offered:
+        raise Failure("PRODUCT_UNAVAILABLE")
+    return Variant(**offered[colour_slug])

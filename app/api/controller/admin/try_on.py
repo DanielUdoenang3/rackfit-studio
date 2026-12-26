@@ -36,5 +36,5 @@ async def try_on_stats_controller(
     return await try_on_stats(db=db, cache=cache, days=days)
 
 
-async def clothsy_account_controller(_: Admin = Depends(get_current_admin)):
-    return await clothsy_account()
+async def clothsy_account_controller(cache: Cache = Depends(get_cache), _: Admin = Depends(get_current_admin)):
+    return await clothsy_account(cache=cache)

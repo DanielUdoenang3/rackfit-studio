@@ -34,7 +34,8 @@ Photo try-on is offered for a colourway only when **all** of these are true:
 4. The colourway has a garment picture.
 
 The shop reads products from `GET /api/v1/products`. Every admin change clears the shop's
-product cache, so changes show up at once.
+product caches (the list, the product, and its try-on lookup), so changes show up at once on
+the server. Browsers may keep a copy for up to a minute (HTTP caching).
 
 ---
 
@@ -498,6 +499,7 @@ All filters are optional. Dates are UTC, `date_to` is inclusive.
   "message": "Try-on statistics retrieved successfully.",
   "data": {
     "days": 7,
+    "generated_at": "2026-12-22T07:30:00.000000+00:00",
     "series": [
       {
         "date": "2026-12-22",
@@ -516,6 +518,8 @@ All filters are optional. Dates are UTC, `date_to` is inclusive.
 }
 ```
 
+- **Cached for 60 seconds** per `days` value (they are heavy queries). `generated_at` says when
+  the numbers were computed. `today` is always live.
 - `series` has one entry per day, oldest first, including days with zeros. Good for a chart.
 - **Credits:** `credits_spent` counts jobs Clothsy started; `credits_returned` counts failed
   jobs Clothsy refunded; `credits_used` = spent − returned. A timed-out job is not returned
@@ -533,9 +537,12 @@ All filters are optional. Dates are UTC, `date_to` is inclusive.
   "status": "success",
   "status_code": 200,
   "message": "Clothsy account retrieved successfully.",
-  "data": { "mode": "live", "connected": true, "credits": 87, "scope": "tryon" }
+  "data": { "mode": "live", "connected": true, "credits": 87, "scope": "account", "checked_at": "2026-12-22T07:30:00.000000+00:00" }
 }
 ```
+
+Cached for **30 seconds**; `checked_at` says when Clothsy was asked. `scope` is `"account"` (the
+key uses the account balance) or `"key"` (the key has its own allowance).
 
 In simulated or off mode: `connected: false`, `credits: null`. If Clothsy can't be reached:
 `502` with `data.code` (e.g. `PROVIDER_NOT_CONFIGURED` usually means a bad key).

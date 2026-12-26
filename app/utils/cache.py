@@ -4,17 +4,26 @@ Short-lived storage: rate limits, quota counters, locks and cached lookups.
 PostgreSQL is the main database and holds everything that matters (products, try-ons,
 credit history). This layer only exists to make things fast:
 
-- If REDIS_URL is set and Redis answers, it is used.
-- Otherwise the same operations run against the cache_entries table in PostgreSQL,
-  using atomic INSERT ... ON CONFLICT statements, so behaviour is identical.
+- If REDIS_URL is set, Redis is used.
+- If REDIS_URL is not set, the same operations run against the cache_entries table in
+  PostgreSQL, using atomic INSERT ... ON CONFLICT statements, so behaviour is identical.
+- If Redis stops answering while the API runs (or is down at startup), ResilientCache
+  switches to PostgreSQL at once and tries Redis again every 30 seconds, so a Redis outage
+  never takes the site down.
+
+get_or_set() is the cache-aside helper every cached endpoint uses: one request rebuilds an
+expired value while the others wait briefly for it (no stampede on the database), and
+"not found" answers are cached too, so unknown ids cannot hammer the database.
 
 Nothing stored here may contain a photo, a file name, a network address or a body
 measurement (guide, Appendix C).
 """
 import asyncio
+import json
 import logging
+import time
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from sqlalchemy import text
 
@@ -183,6 +192,144 @@ class PostgresCache(Cache):
         await self._exec("DELETE FROM cache_entries WHERE expires_at <= now()", {}, fetch=False)
 
 
+class ResilientCache(Cache):
+    """
+    Redis first, PostgreSQL when Redis fails. After a failure, every call goes to PostgreSQL
+    for RETRY_SECONDS, then Redis is tried again (a simple circuit breaker).
+
+    During an outage, counters (limits) live in PostgreSQL; when Redis comes back they continue
+    from Redis. At worst a visitor gets a few extra tries during the switch: limits protect
+    credits, and the site-wide daily cap still applies.
+    """
+
+    RETRY_SECONDS = 30.0
+
+    def __init__(self, primary: Cache, fallback: Cache):
+        self.primary = primary
+        self.fallback = fallback
+        self._down_until = 0.0
+
+    @property
+    def backend(self) -> str:  # type: ignore[override]
+        return "redis" if self._redis_up() else "postgres (redis unavailable)"
+
+    def _redis_up(self) -> bool:
+        return time.monotonic() >= self._down_until
+
+    def _trip(self, error: BaseException) -> None:
+        if self._redis_up():
+            log.warning("Redis failed (%s). Using PostgreSQL for the cache for %ss.", type(error).__name__, int(self.RETRY_SECONDS))
+        self._down_until = time.monotonic() + self.RETRY_SECONDS
+
+    async def _call(self, name: str, *args):
+        if self._redis_up():
+            try:
+                return await getattr(self.primary, name)(*args)
+            except Exception as error:  # Connection refused, timeout, reset, ...
+                self._trip(error)
+        return await getattr(self.fallback, name)(*args)
+
+    async def incr(self, key, ttl_seconds, amount=1):
+        return await self._call("incr", key, ttl_seconds, amount)
+
+    async def read_counter(self, key):
+        return await self._call("read_counter", key)
+
+    async def acquire(self, key, ttl_seconds):
+        return await self._call("acquire", key, ttl_seconds)
+
+    async def get(self, key):
+        return await self._call("get", key)
+
+    async def set(self, key, value, ttl_seconds):
+        return await self._call("set", key, value, ttl_seconds)
+
+    async def delete(self, *keys):
+        # Delete from both, so nothing stale is served after Redis comes back.
+        if self._redis_up():
+            try:
+                await self.primary.delete(*keys)
+            except Exception as error:
+                self._trip(error)
+        await self.fallback.delete(*keys)
+
+    async def ping(self) -> bool:
+        if self._redis_up():
+            if await self.primary.ping():
+                return True
+            self._trip(ConnectionError("ping failed"))
+        return await self.fallback.ping()
+
+    async def sweep(self) -> None:
+        await self.fallback.sweep()
+
+    async def close(self) -> None:
+        await self.primary.close()
+
+
+# ─── Cache-aside helper ─────────────────────────────────────────────────────────
+
+LOCK_SECONDS = 5
+WAIT_STEP = 0.05
+WAIT_STEPS = 40          # Wait up to 2 s for another request to fill the cache
+
+
+async def get_or_set(
+    cache: Cache,
+    key: str,
+    ttl_seconds: int,
+    loader: Callable[[], Awaitable[Any]],
+    missing_ttl_seconds: int = 60,
+) -> Any:
+    """
+    Returns the cached value for key, or runs loader() once to build it.
+
+    - The value must be JSON-serialisable. None means "not found" and is cached for
+      missing_ttl_seconds, so repeated requests for unknown ids stay off the database.
+    - Only one request rebuilds an expired value (a short lock); the others wait for it.
+    - If the cache itself fails, the loader still runs: caching never breaks a request.
+    """
+    try:
+        cached = await cache.get(key)
+    except Exception:
+        log.warning("cache read failed for %s", key)
+        return await loader()
+    if cached is not None:
+        return json.loads(cached)["v"]
+
+    lock = f"lock:{key}"
+    try:
+        have_lock = await cache.acquire(lock, LOCK_SECONDS)
+    except Exception:
+        have_lock = True  # Cannot coordinate: just build it
+
+    if not have_lock:
+        for _ in range(WAIT_STEPS):
+            await asyncio.sleep(WAIT_STEP)
+            try:
+                cached = await cache.get(key)
+            except Exception:
+                break
+            if cached is not None:
+                return json.loads(cached)["v"]
+
+    try:
+        value = await loader()
+        try:
+            await cache.set(key, json.dumps({"v": value}, default=str), ttl_seconds if value is not None else missing_ttl_seconds)
+        except Exception:
+            log.warning("cache write failed for %s", key)
+        return value
+    finally:
+        if have_lock:
+            try:
+                await cache.delete(lock)
+            except Exception:
+                pass
+
+
+# ─── The process-wide cache ─────────────────────────────────────────────────────
+
 _cache: Optional[Cache] = None
 
 
@@ -190,25 +337,24 @@ async def init_cache() -> Cache:
     """Chooses the backend once, at startup."""
     global _cache
     if settings.REDIS_URL:
-        try:
-            import redis.asyncio as aioredis
+        import redis.asyncio as aioredis
 
-            client = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=3, socket_timeout=3)
-            candidate = RedisCache(client)
-            if await candidate.ping():
-                _cache = candidate
-                log.info("Cache backend: Redis")
-                return _cache
-            await candidate.close()
-            log.warning("REDIS_URL is set but Redis did not answer. Falling back to PostgreSQL for the cache.")
-        except Exception:
-            log.warning("Could not connect to Redis. Falling back to PostgreSQL for the cache.")
+        client = aioredis.from_url(
+            settings.REDIS_URL, socket_connect_timeout=2, socket_timeout=2, health_check_interval=30
+        )
+        _cache = ResilientCache(RedisCache(client), PostgresCache())
+        if await _cache.primary.ping():
+            log.info("Cache backend: Redis (PostgreSQL as fallback)")
+        else:
+            _cache._trip(ConnectionError("no answer at startup"))
+            log.warning("REDIS_URL is set but Redis did not answer. Using PostgreSQL until it does.")
+        return _cache
     _cache = PostgresCache()
-    log.info("Cache backend: PostgreSQL")
+    log.info("Cache backend: PostgreSQL (REDIS_URL not set)")
     return _cache
 
 
-def set_cache(cache: Cache) -> None:
+def set_cache(cache: Optional[Cache]) -> None:
     global _cache
     _cache = cache
 

@@ -30,7 +30,7 @@ from app.utils.dates import utc
 from app.models.try_on import CreditEvent, TryOn
 from app.services import quota, wakeup
 from app.services.photo import MAX_UPLOAD_BYTES, clean_photo, prepare_garment
-from app.services.product import resolve_variant
+from app.services.product import Variant, resolve_variant
 from app.services.providers.clothsy import ClothsyProvider, ImageIdExpired
 from app.services.providers.simulated import SIMULATED_DELAY_SECONDS, render_simulated_picture
 from app.utils.cache import Cache
@@ -124,22 +124,22 @@ def _record_credit(db: Session, job_id: str, change: int, reason: str) -> None:
     db.commit()
 
 
-async def _garment_image_id(cache: Cache, provider: ClothsyProvider, colourway, fresh: bool = False) -> str:
+async def _garment_image_id(cache: Cache, provider: ClothsyProvider, variant: Variant, fresh: bool = False) -> str:
     """
     One upload serves every shopper. The cache key includes the picture's version, so a new
     picture uploaded by an admin is sent to Clothsy again.
     """
-    version = colourway.garment_image_version or hashlib.sha1(colourway.garment_image_url.encode()).hexdigest()[:16]
-    key = f"garment:photo:{colourway.id}:{version}"
+    version = variant.garment_image_version or hashlib.sha1(variant.garment_image_url.encode()).hexdigest()[:16]
+    key = f"garment:photo:{variant.colourway_id}:{version}"
     cached = None if fresh else await cache.get(key)
     if cached:
         return cached
 
     try:
-        response = await _garment_client().get(colourway.garment_image_url)
+        response = await _garment_client().get(variant.garment_image_url)
         response.raise_for_status()
     except httpx.HTTPError:
-        log.error("garment picture for colourway %s could not be downloaded", colourway.id)
+        log.error("garment picture for %s could not be downloaded", variant.variant_id)
         raise Failure("PROVIDER_UNAVAILABLE")
     try:
         prepared = await asyncio.to_thread(prepare_garment, response.content)
@@ -151,16 +151,26 @@ async def _garment_image_id(cache: Cache, provider: ClothsyProvider, colourway, 
     return image_id
 
 
-def poll_interval(db: Session) -> float:
+RUNNING_COUNT_KEY = "tryon:running-count"
+RUNNING_COUNT_SECONDS = 5
+
+
+async def poll_interval(db: Session, cache: Cache) -> float:
     """
     Clothsy allows about 60 status checks a minute for the whole account. Checking one job every
-    two seconds uses 30, so ask less often when more jobs are running.
+    two seconds uses 30, so ask less often when more jobs are running. The count is cached for
+    a few seconds, so polling does not run a COUNT query on every request.
     """
-    running = db.execute(
-        select(func.count()).select_from(TryOn).where(
-            TryOn.status == "pending", TryOn.simulated.is_(False), TryOn.provider_job_id.is_not(None)
-        )
-    ).scalar_one()
+    cached = await cache.get(RUNNING_COUNT_KEY)
+    if cached is not None:
+        running = int(cached)
+    else:
+        running = db.execute(
+            select(func.count()).select_from(TryOn).where(
+                TryOn.status == "pending", TryOn.simulated.is_(False), TryOn.provider_job_id.is_not(None)
+            )
+        ).scalar_one()
+        await cache.set(RUNNING_COUNT_KEY, str(running), RUNNING_COUNT_SECONDS)
     return max(MIN_POLL_SECONDS, running * 60.0 / max(1, settings.CLOTHSY_POLLS_PER_MINUTE))
 
 
@@ -189,7 +199,7 @@ async def start_try_on(
         raise Failure("INVALID_REQUEST")
     if adult != "true" or photo_rights != "true" or consent_version != CONSENT_VERSION:
         raise Failure("CONSENT_REQUIRED")
-    product, colourway = resolve_variant(db, variant_id)
+    variant = await resolve_variant(db, cache, variant_id)
 
     # ── Rule 1 (fast path): the same key returns the same job ──
     existing = db.execute(
@@ -206,13 +216,13 @@ async def start_try_on(
     # ── Rule 1: save the job and claim the key in one step ──
     # The unique (session_id, idempotency_key) pair means only one caller can win.
     now = _now()
-    title = f"{product.name}, {colourway.label}"[:120]
+    title = variant.title
     job_id = db.execute(
         insert(TryOn)
         .values(
             session_id=session_id,
             idempotency_key=idempotency_key,
-            variant_id=f"{product.slug}.{colourway.slug}",
+            variant_id=variant.variant_id,
             title=title,
             consent_version=consent_version,
             simulated=(mode == "simulated"),
@@ -252,13 +262,13 @@ async def start_try_on(
     # ── Start the job at Clothsy ──
     db.commit()
     try:
-        garment_id = await _garment_image_id(cache, provider, colourway)
+        garment_id = await _garment_image_id(cache, provider, variant)
         person_id = await provider.upload_image(cleaned, "person.jpg", "image/jpeg")
         try:
             provider_job_id = await provider.start(person_id, garment_id, title, _provider_key(session_id, idempotency_key))
         except ImageIdExpired:
             # The cached garment upload expired at Clothsy: upload it again and try once more.
-            garment_id = await _garment_image_id(cache, provider, colourway, fresh=True)
+            garment_id = await _garment_image_id(cache, provider, variant, fresh=True)
             try:
                 provider_job_id = await provider.start(person_id, garment_id, title, _provider_key(session_id, idempotency_key))
             except ImageIdExpired:
@@ -330,7 +340,7 @@ async def refresh(db: Session, cache: Cache, provider: Optional[ClothsyProvider]
         db.refresh(job)
         return job
 
-    interval = poll_interval(db)
+    interval = await poll_interval(db, cache)
     db.commit()  # Never hold a database transaction open while waiting on Clothsy
     if provider is None or not await cache.acquire(f"poll:{job.id}", interval):
         return job
