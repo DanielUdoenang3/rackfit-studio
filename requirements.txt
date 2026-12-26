@@ -31,5 +31,5 @@ cloudinary==1.41.0
 redis==5.2.1
 
 # ── Utilities ──────────────────────────────────
-uuid-extensions==0.3.2
+uuid7==0.1.0
 python-multipart==0.0.20
