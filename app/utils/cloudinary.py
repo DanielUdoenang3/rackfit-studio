@@ -66,11 +66,11 @@ def is_configured() -> bool:
         return False
 
 
-def _upload(data: bytes, public_id: str) -> StoredImage:
+def _upload(data: bytes, public_id: str, folder: Optional[str]) -> StoredImage:
     _configure()
     result = cloudinary.uploader.upload(
         data,
-        folder=settings.CLOUDINARY_FOLDER,
+        folder=folder or settings.CLOUDINARY_FOLDER,
         public_id=public_id,
         overwrite=True,
         invalidate=True,       # Purge the CDN copy of an old picture with the same name
@@ -94,8 +94,8 @@ def _destroy(public_id: str) -> None:
     cloudinary.uploader.destroy(public_id, invalidate=True, resource_type="image")
 
 
-async def upload_image(data: bytes, public_id: str) -> StoredImage:
-    return await asyncio.to_thread(_upload, data, public_id)
+async def upload_image(data: bytes, public_id: str, folder: Optional[str] = None) -> StoredImage:
+    return await asyncio.to_thread(_upload, data, public_id, folder)
 
 
 async def delete_image(public_id: Optional[str]) -> None:

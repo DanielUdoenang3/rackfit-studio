@@ -5,7 +5,8 @@ Needs a PostgreSQL database for tests (it is wiped). Set TEST_DATABASE_URL, e.g.
 
     TEST_DATABASE_URL=postgresql://postgres:postgres@localhost:5432/rackfit_test pytest
 
-Redis is replaced by fakeredis; Clothsy and Cloudinary are mocked, so no real call is made.
+Redis is replaced by fakeredis; Clothsy, Cloudinary, Paystack and Resend are mocked, so no
+real call is made.
 """
 import os
 
@@ -19,6 +20,11 @@ os.environ["RUN_WORKER"] = "false"
 os.environ["PUBLIC_ORIGINS"] = "http://localhost:3000"
 os.environ["PHOTO_PROVIDER"] = "simulated"
 os.environ["CLOTHSY_API_KEY"] = ""
+os.environ["PAYSTACK_SECRET_KEY"] = "sk_test_0123456789"
+os.environ["PAYSTACK_CALLBACK_URL"] = ""
+os.environ["FRONTEND_URL"] = "http://localhost:3000"
+os.environ["RESEND_API_KEY"] = "re_test"
+os.environ["RESEND_EMAIL"] = "hello@rackfit.test"
 
 from io import BytesIO  # noqa: E402
 
@@ -54,8 +60,19 @@ def schema():
 @pytest.fixture(autouse=True)
 def clean_tables(schema):
     with engine.begin() as conn:
-        conn.execute(text("TRUNCATE try_ons, credit_events, cache_entries, product_colourways, products, admins"))
+        tables = ", ".join(t.name for t in Base.metadata.sorted_tables)
+        conn.execute(text(f"TRUNCATE {tables} CASCADE"))
     yield
+
+
+@pytest.fixture(autouse=True)
+def outbox(monkeypatch):
+    """Every email that would have been sent. Nothing ever reaches Resend."""
+    from app.services import email as mail
+    sent = []
+    monkeypatch.setattr(mail.resend.Emails, "send", lambda message: sent.append(message) or {"id": "test"})
+    monkeypatch.setattr(mail, "RETRY_WAITS", (0.0, 0.0))
+    return sent
 
 
 @pytest.fixture(params=["redis", "postgres"])
@@ -84,18 +101,80 @@ def db():
         yield session
 
 
+def product_input(product_id="halo-bomber", **overrides) -> dict:
+    """A valid product in the frontend's catalogue shape (camelCase), as an admin would send it."""
+    data = {
+        "id": product_id,
+        "name": "Halo Bomber",
+        "category": "tops",
+        "summary": "Cropped satin bomber with a ribbed hem.",
+        "material": "100% recycled nylon, polyester lining",
+        "stretch": "none",
+        "price": {"amount": 45000, "currency": "NGN", "placeholder": True},
+        "hero": True,
+        "fresh": False,
+        "modes": ["rack", "avatar", "photo", "fit"],
+        "colorways": [
+            {"id": "lilac", "label": "Lilac", "hex": "#b9a3e3", "trimHex": "#2b2140"},
+            {"id": "black", "label": "Black", "hex": "#111111", "trimHex": "#333333", "available": False},
+        ],
+        "sizes": [
+            {"id": "m", "label": "M", "system": "alpha", "provenance": "sample-spec",
+             "garment": {"chest": 108, "waist": 100, "length": 62, "sleeve": 61, "shoulder": 46}},
+            {"id": "xxl", "label": "XXL", "system": "alpha", "provenance": "sample-spec",
+             "garment": {"chest": 132, "waist": 124, "length": 68, "sleeve": 64, "shoulder": 52}},
+        ],
+        "defaultSizeId": "m",
+        "compareSizeIds": ["m", "xxl"],
+        "easeBands": {"chest": {"min": 8, "max": 14, "critical": True}, "waist": {"min": 4, "max": 20, "critical": False}},
+        "asset": {"kind": "top", "finish": "nylon", "version": 1, "fittedSizeIds": ["m", "xxl"]},
+        "rights": {"owner": "RackFit Studio", "license": "Original work"},
+    }
+    data.update(overrides)
+    return data
+
+
+def shoe_input(product_id="cloud-runner", **overrides) -> dict:
+    data = product_input(
+        product_id, name="Cloud Runner", category="shoes", summary="Lightweight runner.", material="Mesh upper",
+        stretch=None, hero=False, modes=["rack", "avatar"],
+        colorways=[{"id": "white", "label": "White", "hex": "#f4f4f4", "trimHex": "#cccccc"}],
+        sizes=[
+            {"id": "eu-40", "label": "40", "system": "EU", "provenance": "measured", "footLengthMm": 255, "garment": {}},
+            {"id": "eu-42", "label": "42", "system": "EU", "provenance": "measured", "footLengthMm": 268, "garment": {}},
+        ],
+        defaultSizeId="eu-40", compareSizeIds=None, easeBands={},
+        asset={"kind": "shoe", "finish": "mesh", "version": 1, "coversFootCm": 9, "fittedSizeIds": []},
+    )
+    data.pop("compareSizeIds")
+    data.update(overrides)
+    return data
+
+
+def _insert(db, data: dict, garment: bool = True):
+    from app.schema.product import ProductCreate
+    from app.services.admin.product import _apply, _new_colourway
+
+    payload = ProductCreate.model_validate(data)
+    item = Product()
+    _apply(item, payload)
+    for position, colour in enumerate(payload.colorways):
+        row = _new_colourway(colour, position)
+        if garment:
+            row.garment_image_url = GARMENT_URL
+            row.garment_image_public_id = f"rackfit/garments/{payload.id}.{colour.id}"
+            row.garment_image_version = "1"
+        item.colourways.append(row)
+    db.add(item)
+    db.commit()
+    return item
+
+
 @pytest.fixture
 def product(db):
-    item = Product(slug="halo-bomber", name="Halo Bomber", modes=["rack", "avatar", "photo"], sizes=["S", "M"])
-    item.colourways.append(ProductColourway(slug="lilac", label="Lilac", available=True, garment_image_url=GARMENT_URL,
-                                            garment_image_public_id="rackfit/garments/halo-bomber.lilac",
-                                            garment_image_version="1"))
-    item.colourways.append(ProductColourway(slug="black", label="Black", available=False, garment_image_url=GARMENT_URL))
-    db.add(item)
-    shoe = Product(slug="cloud-runner", name="Cloud Runner", modes=["rack"])
-    shoe.colourways.append(ProductColourway(slug="white", label="White", garment_image_url=GARMENT_URL))
-    db.add(shoe)
-    db.commit()
+    """Halo Bomber (lilac available with a garment picture, black unavailable) and a shoe."""
+    item = _insert(db, product_input())
+    _insert(db, shoe_input())
     return item
 
 
@@ -124,6 +203,42 @@ async def client():
     transport = httpx.ASGITransport(app=app, client=("203.0.113.7", 1234))
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
         yield c
+
+
+def new_customer(email=None, **values) -> str:
+    """A confirmed customer. Returns the id."""
+    import uuid
+
+    from app.models.customer import Customer
+    with SessionLocal() as session:
+        customer = Customer(**{
+            "name": "Ada Obi", "email": email or f"{uuid.uuid4().hex}@example.com", "hashed_password": "x",
+            "email_verified": True, "token_version": 1, **values,
+        })
+        session.add(customer)
+        session.commit()
+        return customer.id
+
+
+def sign_in(client, customer_id=None, email=None, **values) -> str:
+    """Signs this client in with the cookie, as a browser would be."""
+    from app.services.customer.cookies import access_cookie_name
+    from app.utils.token import create_customer_access_token
+    customer_id = customer_id or new_customer(email, **values)
+    client.cookies.set(access_cookie_name(), create_customer_access_token(customer_id, 1))
+    client.headers["Origin"] = ORIGIN["Origin"]
+    return customer_id
+
+
+def as_admin() -> dict:
+    """Headers for a signed-in admin."""
+    from app.models.admin import Admin
+    from app.utils.token import create_access_token
+    with SessionLocal() as session:
+        if not session.query(Admin).first():
+            session.add(Admin(first_name="A", last_name="B", email="admin@rackfit.test", hashed_password="x", is_super_admin=True))
+            session.commit()
+    return {"Authorization": f"Bearer {create_access_token({'email': 'admin@rackfit.test'})}"}
 
 
 def make_photo(fmt="JPEG", size=(640, 800), exif=None) -> bytes:

@@ -1,7 +1,7 @@
 import uuid
 
 from sqlalchemy import (
-    BigInteger, Boolean, CheckConstraint, Column, DateTime, Identity, Index, JSON, SmallInteger, String, Text,
+    BigInteger, Boolean, CheckConstraint, Column, DateTime, ForeignKey, Identity, Index, JSON, SmallInteger, String, Text,
     UniqueConstraint, func, text,
 )
 
@@ -17,7 +17,8 @@ class TryOn(Base):
 
     # A random UUID, because the id is shown to the browser and must not be guessable.
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    session_id = Column(String(64), nullable=False, index=True)
+    # Cleared after 23 hours, so a finished try-on can no longer be linked to a person.
+    customer_id = Column(String, ForeignKey("customers.id", name="fk_try_ons_customer_id", ondelete="SET NULL"), nullable=True, index=True)
     idempotency_key = Column(String(64), nullable=False)
     variant_id = Column(String(129), nullable=False, index=True)
     title = Column(String(120), nullable=False)
@@ -29,6 +30,9 @@ class TryOn(Base):
 
     # Private: never sent to the browser (Rule 9).
     provider_job_id = Column(String(128), nullable=True)
+    # Clothsy's id for the uploaded photo (valid 24 hours). Lets the shopper try the next piece
+    # on the same photo without sending it again. We never keep the photo itself.
+    provider_person_id = Column(String(128), nullable=True)
     result_url = Column(Text, nullable=True)
 
     # The quota counters this try used, so a failed one can be given back exactly once.
@@ -41,7 +45,7 @@ class TryOn(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
-        UniqueConstraint("session_id", "idempotency_key", name="uq_try_ons_session_key"),
+        UniqueConstraint("customer_id", "idempotency_key", name="uq_try_ons_customer_key"),
         CheckConstraint("status IN ('pending', 'ready', 'failed')", name="ck_try_ons_status"),
         Index("ix_try_ons_unfinished", "created_at", postgresql_where=text("status = 'pending'")),
         Index("ix_try_ons_created_at", "created_at"),
@@ -51,7 +55,7 @@ class TryOn(Base):
 class CreditEvent(Base):
     """
     A record of every Clothsy credit spent or returned.
-    There is no foreign key on purpose: when a shopper clears their session their jobs are
+    There is no foreign key on purpose: when a shopper removes their results their jobs are
     deleted, but we still know how many credits were used.
     """
 

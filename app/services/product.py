@@ -1,5 +1,9 @@
 """
-Public product catalogue, read by the shop frontend, plus the variant lookup used by try-on.
+Public product catalogue, read by the shop, plus the variant lookup used by photo try-on.
+
+Products are served in exactly the shape of the frontend's zod productSchema
+(src/domain/catalog/schema.ts): camelCase, and optional fields are left out rather than sent as
+null (zod's .optional() refuses null). The shop can run productSchema.parse() on what it gets.
 """
 from dataclasses import asdict, dataclass
 from typing import Optional
@@ -7,89 +11,161 @@ from typing import Optional
 from fastapi import status
 from sqlalchemy.orm import Session, selectinload
 
-from app.utils.dates import utc
-from app.models.product import Product, ProductColourway
+from app.models.product import CATEGORIES, Product, ProductColourway
 from app.utils.cache import Cache, get_or_set
 from app.utils.custom_response import error_response, success_response
+from app.utils.dates import utc
 from app.utils.failures import Failure
 
 # Cache keys. Bump the version when the cached shape changes.
-CATALOGUE_CACHE_KEY = "catalogue:list:v2"
 CATALOGUE_CACHE_SECONDS = 300            # Admin changes clear these at once anyway
 MISSING_CACHE_SECONDS = 60               # "Not found" answers
 
 
+def _list_cache_key(category: Optional[str]) -> str:
+    return f"catalogue:list:v4:{category or 'all'}"
+
+
 def _product_cache_key(slug: str) -> str:
-    return f"catalogue:product:v2:{slug}"
+    return f"catalogue:product:v4:{slug}"
 
 
 def _variants_cache_key(slug: str) -> str:
-    return f"catalogue:variants:v2:{slug}"
+    return f"catalogue:variants:v4:{slug}"
 
 
-def serialize_colourway(colourway: ProductColourway, product: Product, admin: bool = False) -> dict:
+# ─── Serialising ────────────────────────────────────────────────────────────────
+
+def _drop_none(data: dict) -> dict:
+    return {k: v for k, v in data.items() if v is not None}
+
+
+def serialize_colourway(colourway: ProductColourway, admin: bool = False) -> dict:
     data = {
         "id": colourway.slug,
-        "variant_id": f"{product.slug}.{colourway.slug}",
         "label": colourway.label,
-        "hex_code": colourway.hex_code,
+        "hex": colourway.hex,
+        "trimHex": colourway.trim_hex,
         "available": colourway.available,
-        "garment_image_url": colourway.garment_image_url,
-        "sort_order": colourway.sort_order,
+        # True exactly when the shop has a garment picture for photo try-on in this colour.
+        "photo": bool(colourway.garment_image_url),
     }
+    if colourway.picture_url:
+        data["picture"] = colourway.picture_url
     if admin:
-        data["uuid"] = colourway.id
-        data["created_at"] = utc(colourway.created_at)
-        data["updated_at"] = utc(colourway.updated_at)
+        data.update({
+            "uuid": colourway.id,
+            "variantId": colourway.variant_id,
+            "garmentImageUrl": colourway.garment_image_url,
+            "sortOrder": colourway.sort_order,
+            "createdAt": utc(colourway.created_at),
+            "updatedAt": utc(colourway.updated_at),
+        })
     return data
 
 
-def photo_try_on_offered(product: Product, colourway: Optional[ProductColourway] = None) -> bool:
-    if not product.is_active or "photo" not in (product.modes or []):
-        return False
-    if colourway is None:
-        return any(c.available and c.garment_image_url for c in product.colourways)
-    return bool(colourway.available and colourway.garment_image_url)
+def _size(spec: dict) -> dict:
+    out = {
+        "id": spec["id"],
+        "label": spec["label"],
+        "system": spec["system"],
+        "garment": _drop_none(spec.get("garment") or {}),
+        "provenance": spec["provenance"],
+        "available": spec.get("available", True),
+    }
+    if spec.get("footLengthMm") is not None:
+        out["footLengthMm"] = spec["footLengthMm"]
+    return out
+
+
+def stock_map(product: Product) -> dict:
+    """{colour: {size: how many are left}} for every colour and size on sale. No row means none."""
+    size_ids = [s["id"] for s in product.sizes or []]
+    stock = {}
+    for colourway in product.colourways:
+        left = {item.size_id: item.quantity for item in colourway.stock_items}
+        stock[colourway.slug] = {size_id: left.get(size_id, 0) for size_id in size_ids}
+    return stock
 
 
 def serialize_product(product: Product, admin: bool = False) -> dict:
-    colourways = product.colourways if admin else [c for c in product.colourways]
+    asset = product.asset or {}
     data = {
         "id": product.slug,
         "name": product.name,
-        "description": product.description,
         "category": product.category,
-        "price": float(product.price) if product.price is not None else None,
-        "currency": product.currency,
-        "sizes": product.sizes or [],
-        "modes": product.modes or [],
-        "photo_try_on": photo_try_on_offered(product),
-        "colourways": [serialize_colourway(c, product, admin) for c in colourways],
+        "summary": product.summary,
+        "material": product.material,
+        "stretch": product.stretch,  # Null is meaningful here: the seller has not said
+        "price": {
+            "amount": float(product.price_amount),
+            "currency": product.currency,
+            "placeholder": product.price_placeholder,
+        },
+        "hero": product.hero,
+        "fresh": product.fresh,
+        "modes": list(product.modes or []),
+        "colorways": [serialize_colourway(c, admin) for c in product.colourways],
+        "sizes": [_size(s) for s in product.sizes or []],
+        "defaultSizeId": product.default_size_id,
+        "easeBands": product.ease_bands or {},
+        "asset": {
+            "kind": asset.get("kind"),
+            "finish": asset.get("finish"),
+            "version": asset.get("version"),
+            "coversFootCm": asset.get("coversFootCm", 0),
+            "fittedSizeIds": asset.get("fittedSizeIds", []),
+        },
+        "rights": product.rights or {},
+        # Not part of the frontend's productSchema yet, which ignores keys it does not know.
+        "stock": stock_map(product),
     }
+    if product.compare_size_ids:
+        data["compareSizeIds"] = list(product.compare_size_ids)
     if admin:
-        data["uuid"] = product.id
-        data["is_active"] = product.is_active
-        data["sort_order"] = product.sort_order
-        data["created_at"] = utc(product.created_at)
-        data["updated_at"] = utc(product.updated_at)
+        data.update({
+            "uuid": product.id,
+            "isActive": product.is_active,
+            "sortOrder": product.sort_order,
+            "createdAt": utc(product.created_at),
+            "updatedAt": utc(product.updated_at),
+        })
     return data
 
 
-def _active_products(db: Session):
-    return (
-        db.query(Product)
-        .options(selectinload(Product.colourways))
-        .filter(Product.is_active.is_(True))
-        .order_by(Product.sort_order, Product.name)
-        .all()
+def photo_try_on_offered(product: Product, colourway: ProductColourway) -> bool:
+    return bool(
+        product.is_active
+        and "photo" in (product.modes or [])
+        and colourway.available
+        and colourway.garment_image_url
     )
 
 
-async def get_public_products(db: Session, cache: Cache) -> dict:
-    async def load():
-        return [serialize_product(p) for p in _active_products(db)]
+# ─── Public reads ───────────────────────────────────────────────────────────────
 
-    products = await get_or_set(cache, CATALOGUE_CACHE_KEY, CATALOGUE_CACHE_SECONDS, load)
+def with_colours_and_stock():
+    return selectinload(Product.colourways).selectinload(ProductColourway.stock_items)
+
+
+def _active_products(db: Session, category: Optional[str]):
+    query = db.query(Product).options(with_colours_and_stock()).filter(Product.is_active.is_(True))
+    if category:
+        query = query.filter(Product.category == category)
+    return query.order_by(Product.sort_order, Product.name).all()
+
+
+async def get_public_products(db: Session, cache: Cache, category: Optional[str] = None) -> dict:
+    if category is not None and category not in CATEGORIES:
+        return error_response(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            message=f"category must be one of: {', '.join(CATEGORIES)}.",
+        )
+
+    async def load():
+        return [serialize_product(p) for p in _active_products(db, category)]
+
+    products = await get_or_set(cache, _list_cache_key(category), CATALOGUE_CACHE_SECONDS, load)
     return success_response(
         status_code=status.HTTP_200_OK,
         message="Products retrieved successfully.",
@@ -101,7 +177,7 @@ async def get_public_product(slug: str, db: Session, cache: Cache) -> dict:
     async def load():
         product = (
             db.query(Product)
-            .options(selectinload(Product.colourways))
+            .options(with_colours_and_stock())
             .filter(Product.slug == slug, Product.is_active.is_(True))
             .first()
         )
@@ -114,8 +190,8 @@ async def get_public_product(slug: str, db: Session, cache: Cache) -> dict:
 
 
 async def invalidate_catalogue(cache: Cache, *slugs: str) -> None:
-    """Clears the cached product list and every cached copy of the given products."""
-    keys = [CATALOGUE_CACHE_KEY]
+    """Clears every cached product list and every cached copy of the given products."""
+    keys = [_list_cache_key(None)] + [_list_cache_key(c) for c in CATEGORIES]
     for slug in slugs:
         if slug:
             keys += [_product_cache_key(slug), _variants_cache_key(slug)]
@@ -123,6 +199,9 @@ async def invalidate_catalogue(cache: Cache, *slugs: str) -> None:
 
 
 # ─── Variant lookup for photo try-on ────────────────────────────────────────────
+
+DESIGN_PREFIX = "design."  # "design.<id>" is a shopper's design, not a product (see services/try_on.py)
+
 
 @dataclass(frozen=True)
 class Variant:

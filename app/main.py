@@ -14,12 +14,20 @@ from app.api.router.admin.auth import admin_auth_router
 from app.api.router.admin.clothsy import admin_clothsy_router
 from app.api.router.admin.product import admin_product_router
 from app.api.router.admin.try_on import admin_try_on_router
+from app.api.router.admin.shop import admin_shop_router
+from app.api.router.customer.auth import customer_auth_router
+from app.api.router.customer.profile import customer_profile_router
+from app.api.router.customer.shopping import cart_router, order_router, payment_router
+from app.api.router.designs import design_router, lookbook_router
 from app.api.router.product import product_router
 from app.api.router.session_media import session_media_router
 from app.api.router.status import status_router
 from app.api.router.try_on import try_on_router
+from app.services import paystack
+from app.services.order_worker import close_unpaid_orders
 from app.services.providers import close_provider
 from app.services.worker import finish_jobs
+from app.utils.background import finish_background
 from app.utils.cache import close_cache, init_cache
 from app.utils.failures import failure_envelope
 from app.utils.middleware import BodyLimitMiddleware
@@ -27,7 +35,11 @@ from app.utils.settings import settings
 
 # Keep uploads in memory: Starlette writes parts over 1 MB to a temporary file by default,
 # and a shopper's photo must never touch the disk (Rule 3). BodyLimitMiddleware caps the size.
-MultiPartParser.spool_max_size = 12 * 1024 * 1024
+_IN_MEMORY_UPLOAD_BYTES = 12 * 1024 * 1024
+# The attribute is called max_file_size in Starlette up to 0.4x and spool_max_size after it.
+for _name in ("spool_max_size", "max_file_size"):
+    if isinstance(getattr(MultiPartParser, _name, None), int):
+        setattr(MultiPartParser, _name, _IN_MEMORY_UPLOAD_BYTES)
 
 # Configure logging. Never log photos, cookies, keys, request bodies or network addresses (Rule 9).
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
@@ -37,23 +49,29 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_cache()
-    worker = asyncio.create_task(finish_jobs()) if settings.RUN_WORKER else None
+    workers = [asyncio.create_task(w()) for w in (finish_jobs, close_unpaid_orders)] if settings.RUN_WORKER else []
     logger.info("Photo try-on mode: %s", settings.photo_mode)
+    for name, ready in (("PAYSTACK_SECRET_KEY", settings.PAYSTACK_SECRET_KEY), ("RESEND_API_KEY", settings.RESEND_API_KEY),
+                        ("RESEND_EMAIL", settings.RESEND_EMAIL)):
+        if not ready:
+            logger.warning("%s is not set: %s will not work", name, "checkout" if "PAYSTACK" in name else "email")
     try:
         yield
     finally:
-        if worker:
+        for worker in workers:
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
+        await finish_background()  # Let emails that are on their way finish
         await close_provider()
+        await paystack.close()
         await close_cache()
 
 
 app = FastAPI(
     title="RackFit Studio API",
-    description="Photo try-on, product catalogue and admin dashboard API for RackFit Studio.",
-    version="1.0.0",
+    description="Shop, customer accounts, checkout, community designs, photo try-on and admin dashboard API for RackFit Studio.",
+    version="2.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
@@ -123,10 +141,18 @@ app.include_router(try_on_router, prefix="/api/v1")
 app.include_router(session_media_router, prefix="/api/v1")
 app.include_router(status_router, prefix="/api/v1")
 app.include_router(product_router, prefix="/api/v1")
+app.include_router(customer_auth_router, prefix="/api/v1")
+app.include_router(customer_profile_router, prefix="/api/v1")
+app.include_router(cart_router, prefix="/api/v1")
+app.include_router(order_router, prefix="/api/v1")
+app.include_router(payment_router, prefix="/api/v1")
+app.include_router(design_router, prefix="/api/v1")
+app.include_router(lookbook_router, prefix="/api/v1")
 app.include_router(admin_auth_router, prefix="/api/v1/admin")
 app.include_router(admin_product_router, prefix="/api/v1/admin")
 app.include_router(admin_try_on_router, prefix="/api/v1/admin")
 app.include_router(admin_clothsy_router, prefix="/api/v1/admin")
+app.include_router(admin_shop_router, prefix="/api/v1/admin")
 
 
 @app.get("/")

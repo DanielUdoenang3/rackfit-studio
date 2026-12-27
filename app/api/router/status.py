@@ -16,6 +16,7 @@ Always `200`.
 - `data.mode`: `live` (Clothsy connected), `simulated` (test pictures, labelled), or `off`
   (no key: hide the camera and point shoppers to the avatar).
 - `data.remaining`: how many try-ons this visitor may still start today.
+- `data.sign_in_required`: `true` when nobody is signed in. Photo try-on needs an account.
 """,
 )
 

@@ -1,13 +1,17 @@
 """
 The whole life of a photo try-on.
 
-1. The browser sends the photo, the variant, consent and a random idempotency key.
+Only signed-in customers can use it, because every try-on costs a credit.
+
+1. The browser sends the photo, the variant, consent and a random idempotency key. To try another
+   piece on the same photo it sends `previous_try_on_id` instead of the photo: Clothsy still has
+   the upload (for 24 hours), so we never need to keep a photo ourselves.
 2. We check everything, clean the photo, claim the key, count the try, upload the photo and
    the garment picture to Clothsy and start the job. We answer at once with a pending job.
 3. The browser asks about the job every 2.5 seconds; the background worker also moves jobs
    along when nobody is watching. Each refresh may ask Clothsy (at most every 2 seconds).
 4. When ready, the browser loads the picture from us. We stream it from Clothsy unchanged.
-5. The shopper can clear their session at any time. We then forget their jobs.
+5. The shopper can remove their results at any time. We then forget their jobs.
 
 The ten rules from the integration guide are marked where they are kept.
 """
@@ -30,7 +34,8 @@ from app.utils.dates import utc
 from app.models.try_on import CreditEvent, TryOn
 from app.services import quota, wakeup
 from app.services.photo import MAX_UPLOAD_BYTES, clean_photo, prepare_garment
-from app.services.product import Variant, resolve_variant
+from app.services.designs import count_try_on, find_wearable
+from app.services.product import DESIGN_PREFIX, Variant, resolve_variant
 from app.services.providers.clothsy import ClothsyProvider, ImageIdExpired
 from app.services.providers.simulated import SIMULATED_DELAY_SECONDS, render_simulated_picture
 from app.utils.cache import Cache
@@ -47,6 +52,7 @@ IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 JOB_LIFETIME = timedelta(hours=23)        # Clothsy's links last 24, so never offer a dead one
 STOP_WAITING_AFTER = timedelta(minutes=4) # Then report TIMED_OUT
 MIN_POLL_SECONDS = 2.0                    # Ask Clothsy about one job at most every 2 seconds
+SIMULATED_PERSON = "simulated"
 GARMENT_CACHE_SECONDS = 19 * 60 * 60      # Clothsy keeps uploads for 24 hours
 
 IMAGE_HEADERS = {
@@ -94,17 +100,17 @@ def _job_response(job: TryOn, status_code: int, message: str) -> dict:
 
 # ─── Helpers ────────────────────────────────────────────────────────────────────
 
-def _provider_key(session_id: str, idempotency_key: str) -> str:
-    """Clothsy's own idempotency key, made from the session and the browser's key (Rule 1)."""
-    return hashlib.sha256(f"rackfit:{session_id}:{idempotency_key}".encode()).hexdigest()
+def _provider_key(customer_id: str, idempotency_key: str) -> str:
+    """Clothsy's own idempotency key, made from the customer and the browser's key (Rule 1)."""
+    return hashlib.sha256(f"rackfit:{customer_id}:{idempotency_key}".encode()).hexdigest()
 
 
-def _own(db: Session, session_id: str, job_id: str) -> TryOn:
+def _own(db: Session, customer_id: str, job_id: str) -> TryOn:
     """Rule 4: someone else's job looks exactly like one that does not exist."""
     if not re.fullmatch(r"[0-9a-f-]{36}", job_id or ""):
         raise Failure("NOT_FOUND")
     job = db.get(TryOn, job_id)
-    if job is None or job.session_id != session_id:
+    if job is None or job.customer_id != customer_id:
         raise Failure("NOT_FOUND")
     return job
 
@@ -151,6 +157,33 @@ async def _garment_image_id(cache: Cache, provider: ClothsyProvider, variant: Va
     return image_id
 
 
+def _design_variant(db: Session, design_id: str, customer_id: str) -> Variant:
+    """A shopper's own tee is worn from its preview picture, like any garment picture."""
+    design = find_wearable(db, design_id, customer_id)
+    if design is None:
+        raise Failure("PRODUCT_UNAVAILABLE")
+    return Variant(
+        product_slug="design", product_name=design.title, colour_slug=design.id, colour_label="shopper design",
+        colourway_id=f"design-{design.id}", garment_image_url=design.preview_url, garment_image_version=design.preview_version,
+    )
+
+
+def _count_design(db: Session, variant: Variant) -> None:
+    if variant.product_slug == "design":
+        count_try_on(db, variant.colour_slug)
+
+
+def _previous_photo(db: Session, customer_id: str, job_id: str) -> str:
+    """Clothsy's id for the photo of an earlier try-on, if it is this customer's and still valid."""
+    job = _own(db, customer_id, job_id)
+    if job.expires_at <= _now() or not job.provider_person_id or job.failure_code == "PHOTO_REJECTED":
+        raise Failure("INVALID_REQUEST")  # "Choose your photo again."
+    # A photo from simulated mode means nothing to Clothsy, and the reverse.
+    if job.simulated != (settings.photo_mode == "simulated"):
+        raise Failure("INVALID_REQUEST")
+    return job.provider_person_id
+
+
 RUNNING_COUNT_KEY = "tryon:running-count"
 RUNNING_COUNT_SECONDS = 5
 
@@ -181,9 +214,10 @@ async def start_try_on(
     db: Session,
     cache: Cache,
     provider: Optional[ClothsyProvider],
-    session_id: str,
+    customer_id: str,
     client_fp: str,
     photo: Optional[UploadFile],
+    previous_try_on_id: Optional[str] = None,
     variant_id: Optional[str],
     idempotency_key: Optional[str],
     adult: Optional[str],
@@ -195,32 +229,41 @@ async def start_try_on(
         raise Failure("PROVIDER_NOT_CONFIGURED")
 
     # ── Check the request ──
-    if photo is None or not idempotency_key or not IDEMPOTENCY_KEY.fullmatch(idempotency_key):
+    if not idempotency_key or not IDEMPOTENCY_KEY.fullmatch(idempotency_key):
+        raise Failure("INVALID_REQUEST")
+    if (photo is None) == (not previous_try_on_id):  # Exactly one of the two
         raise Failure("INVALID_REQUEST")
     if adult != "true" or photo_rights != "true" or consent_version != CONSENT_VERSION:
         raise Failure("CONSENT_REQUIRED")
-    variant = await resolve_variant(db, cache, variant_id)
+    if variant_id and variant_id.startswith(DESIGN_PREFIX):
+        variant = _design_variant(db, variant_id.removeprefix(DESIGN_PREFIX), customer_id)
+    else:
+        variant = await resolve_variant(db, cache, variant_id)
 
     # ── Rule 1 (fast path): the same key returns the same job ──
     existing = db.execute(
-        select(TryOn).where(TryOn.session_id == session_id, TryOn.idempotency_key == idempotency_key)
+        select(TryOn).where(TryOn.customer_id == customer_id, TryOn.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
     if existing is not None:
         return _job_response(existing, status.HTTP_202_ACCEPTED, "Try-on already started.")
 
     # ── Rule 2: redraw the photo, before claiming the key or counting the try ──
-    raw = await photo.read(MAX_UPLOAD_BYTES + 1)
-    cleaned = await asyncio.to_thread(clean_photo, raw)
-    del raw
+    cleaned, person_id = None, None
+    if photo is not None:
+        raw = await photo.read(MAX_UPLOAD_BYTES + 1)
+        cleaned = await asyncio.to_thread(clean_photo, raw)
+        del raw
+    else:
+        person_id = _previous_photo(db, customer_id, previous_try_on_id)
 
     # ── Rule 1: save the job and claim the key in one step ──
-    # The unique (session_id, idempotency_key) pair means only one caller can win.
+    # The unique (customer_id, idempotency_key) pair means only one caller can win.
     now = _now()
     title = variant.title
     job_id = db.execute(
         insert(TryOn)
         .values(
-            session_id=session_id,
+            customer_id=customer_id,
             idempotency_key=idempotency_key,
             variant_id=variant.variant_id,
             title=title,
@@ -232,20 +275,20 @@ async def start_try_on(
             created_at=now,
             expires_at=now + JOB_LIFETIME,
         )
-        .on_conflict_do_nothing(constraint="uq_try_ons_session_key")
+        .on_conflict_do_nothing(constraint="uq_try_ons_customer_key")
         .returning(TryOn.id)
     ).scalar_one_or_none()
     db.commit()
 
     if job_id is None:  # Someone else won the key: read theirs
         winner = db.execute(
-            select(TryOn).where(TryOn.session_id == session_id, TryOn.idempotency_key == idempotency_key)
+            select(TryOn).where(TryOn.customer_id == customer_id, TryOn.idempotency_key == idempotency_key)
         ).scalar_one()
         return _job_response(winner, status.HTTP_202_ACCEPTED, "Try-on already started.")
 
     # ── Rule 6: count the try ──
     try:
-        keys = await quota.take(cache, session_id, client_fp)
+        keys = await quota.take(cache, customer_id, client_fp)
     except Failure:
         db.execute(delete(TryOn).where(TryOn.id == job_id))
         db.commit()
@@ -256,6 +299,9 @@ async def start_try_on(
 
     # ── Simulated mode never calls Clothsy (Rule 10) ──
     if mode == "simulated":
+        db.execute(update(TryOn).where(TryOn.id == job_id).values(provider_person_id=SIMULATED_PERSON))
+        db.commit()
+        _count_design(db, variant)
         log.info("try-on %s started (simulated) for %s", job_id, variant_id)
         return _job_response(db.get(TryOn, job_id), status.HTTP_202_ACCEPTED, "Try-on started.")
 
@@ -263,22 +309,25 @@ async def start_try_on(
     db.commit()
     try:
         garment_id = await _garment_image_id(cache, provider, variant)
-        person_id = await provider.upload_image(cleaned, "person.jpg", "image/jpeg")
+        reused = person_id is not None
+        if not reused:
+            person_id = await provider.upload_image(cleaned, "person.jpg", "image/jpeg")
         try:
-            provider_job_id = await provider.start(person_id, garment_id, title, _provider_key(session_id, idempotency_key))
+            provider_job_id = await provider.start(person_id, garment_id, title, _provider_key(customer_id, idempotency_key))
         except ImageIdExpired:
             # The cached garment upload expired at Clothsy: upload it again and try once more.
             garment_id = await _garment_image_id(cache, provider, variant, fresh=True)
             try:
-                provider_job_id = await provider.start(person_id, garment_id, title, _provider_key(session_id, idempotency_key))
+                provider_job_id = await provider.start(person_id, garment_id, title, _provider_key(customer_id, idempotency_key))
             except ImageIdExpired:
-                raise Failure("PROVIDER_UNAVAILABLE")
+                # The garment is fresh, so it is the earlier photo that Clothsy no longer has.
+                raise Failure("INVALID_REQUEST" if reused else "PROVIDER_UNAVAILABLE")
     except Exception as error:
         failure = error if isinstance(error, Failure) else Failure("PROVIDER_UNAVAILABLE")
         if not isinstance(error, Failure):
             log.exception("try-on %s: unexpected error while starting", job_id)
         # Rule 7: nothing was made, so give the try back and free the key, unless the
-        # shopper cleared their session meanwhile (then the job is gone and nothing is given back).
+        # shopper removed their results meanwhile (then the job is gone and nothing is given back).
         still_here = db.execute(delete(TryOn).where(TryOn.id == job_id).returning(TryOn.quota_keys)).first()
         db.commit()
         if still_here is not None:
@@ -290,13 +339,16 @@ async def start_try_on(
 
     _record_credit(db, job_id, -1, "started")
     updated = db.execute(
-        update(TryOn).where(TryOn.id == job_id).values(provider_job_id=provider_job_id).returning(TryOn.id)
+        update(TryOn).where(TryOn.id == job_id).values(
+            provider_job_id=provider_job_id, provider_person_id=person_id
+        ).returning(TryOn.id)
     ).first()
     db.commit()
     if updated is None:
         # Cleared during the upload. It is running and will be charged, so nothing is given back.
         raise Failure("NOT_FOUND")
 
+    _count_design(db, variant)
     log.info("try-on %s started for %s", job_id, variant_id)
     return _job_response(db.get(TryOn, job_id), status.HTTP_202_ACCEPTED, "Try-on started.")
 
@@ -365,16 +417,16 @@ async def refresh(db: Session, cache: Cache, provider: Optional[ClothsyProvider]
     return job
 
 
-async def get_try_on(*, db: Session, cache: Cache, provider: Optional[ClothsyProvider], session_id: str, job_id: str):
-    job = _own(db, session_id, job_id)
+async def get_try_on(*, db: Session, cache: Cache, provider: Optional[ClothsyProvider], customer_id: str, job_id: str):
+    job = _own(db, customer_id, job_id)
     if job.expires_at > _now():
         job = await refresh(db, cache, provider, job)
     return _job_response(job, status.HTTP_200_OK, "Try-on retrieved successfully.")
 
 
-async def get_try_on_image(*, db: Session, provider: Optional[ClothsyProvider], session_id: str, job_id: str):
+async def get_try_on_image(*, db: Session, provider: Optional[ClothsyProvider], customer_id: str, job_id: str):
     """Streams the finished picture without changing it: Clothsy's hidden "made with AI" label must survive."""
-    job = _own(db, session_id, job_id)
+    job = _own(db, customer_id, job_id)
     if job.expires_at <= _now():
         raise Failure("EXPIRED")
     if job.status != "ready":
@@ -397,28 +449,26 @@ async def get_try_on_image(*, db: Session, provider: Optional[ClothsyProvider], 
     )
 
 
-# ─── Forgetting a session ───────────────────────────────────────────────────────
+# ─── Forgetting results ─────────────────────────────────────────────────────────
 
-async def clear_session(*, db: Session, session_id: Optional[str]):
+async def clear_results(*, db: Session, customer_id: str):
     """
-    Deletes every job of this session. Nothing is given back: a job that is still running
+    Deletes every job of this customer. Nothing is given back: a job that is still running
     will be charged, and giving it back would let someone start, clear and repeat (Rule 7).
     """
-    cleared = 0
-    if session_id:
-        cleared = len(db.execute(delete(TryOn).where(TryOn.session_id == session_id).returning(TryOn.id)).all())
-        db.commit()
-    return success_response(status_code=status.HTTP_200_OK, message="Session media cleared.", data={"cleared": cleared})
+    cleared = len(db.execute(delete(TryOn).where(TryOn.customer_id == customer_id).returning(TryOn.id)).all())
+    db.commit()
+    return success_response(status_code=status.HTTP_200_OK, message="Your try-ons were removed.", data={"cleared": cleared})
 
 
 # ─── Status ─────────────────────────────────────────────────────────────────────
 
-async def get_photo_status(*, cache: Cache, session_id: Optional[str], client_fp: str):
+async def get_photo_status(*, cache: Cache, customer_id: Optional[str], client_fp: str):
     """Always 200. With mode "off" the site hides the camera and points people to the avatar."""
     mode = settings.photo_mode
-    remaining = 0 if mode == "off" else await quota.remaining(cache, session_id, client_fp)
+    remaining = 0 if mode == "off" else await quota.remaining(cache, customer_id, client_fp)
     return success_response(
         status_code=status.HTTP_200_OK,
         message="Photo try-on status retrieved successfully.",
-        data={"mode": mode, "remaining": remaining},
+        data={"mode": mode, "remaining": remaining, "sign_in_required": customer_id is None},
     )

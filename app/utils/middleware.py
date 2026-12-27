@@ -10,7 +10,18 @@ from app.utils.failures import failure_envelope
 
 TRY_ON_PATH = "/api/v1/try-ons"
 TRY_ON_BODY_LIMIT = 4 * 1024 * 1024 + 256 * 1024     # 4 MB photo + the other form fields
+DESIGN_PATH = "/api/v1/designs"
+DESIGN_BODY_LIMIT = 20 * 1024 * 1024                 # Artwork data and up to three pictures
 DEFAULT_BODY_LIMIT = 11 * 1024 * 1024                # Admin garment pictures (10 MB) + fields
+
+
+def _limit_for(path: str) -> int:
+    path = path.rstrip("/")
+    if path == TRY_ON_PATH:
+        return TRY_ON_BODY_LIMIT
+    if path == DESIGN_PATH or path.startswith(f"{DESIGN_PATH}/"):
+        return DESIGN_BODY_LIMIT
+    return DEFAULT_BODY_LIMIT
 
 
 class _TooLarge(Exception):
@@ -25,8 +36,7 @@ class BodyLimitMiddleware:
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
             return await self.app(scope, receive, send)
 
-        path = scope.get("path", "")
-        limit = TRY_ON_BODY_LIMIT if path.rstrip("/") == TRY_ON_PATH else DEFAULT_BODY_LIMIT
+        limit = _limit_for(scope.get("path", ""))
         is_try_on = limit == TRY_ON_BODY_LIMIT
 
         headers = dict(scope.get("headers") or [])

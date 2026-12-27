@@ -11,13 +11,13 @@ product_router.add_api_route(
     response_model=None,
     summary="List products",
     description="""
-All active products with their colourways, for the shop frontend.
+Active products for the shop, each in exactly the shape of the frontend's `productSchema`
+(camelCase; optional fields are left out, never null), so `productSchema.parse()` accepts them.
 
-**Authentication:** None.
-
-Each colourway carries its `variant_id` (`product.colour`), which is what
-`POST /try-ons` expects. `photo_try_on` tells you whether to offer the camera for a product.
-Cached for up to 5 minutes; admin changes clear the cache at once.
+Filter with `?category=tops|bottoms|shoes|accessories`. A colourway's variant id is
+`<product id>.<colour id>`, which is what `POST /try-ons` expects; `photo: true` means photo
+try-on is available in that colour. Cached for up to 5 minutes (admin changes clear it at once),
+with an `ETag` for `304 Not Modified`.
 """,
 )
 

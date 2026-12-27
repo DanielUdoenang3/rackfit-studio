@@ -1,7 +1,7 @@
 [project]
 name = "rackfit-studio-backend"
 version = "0.1.0"
-description = "RackFit Studio API: photo try-on, product catalogue and admin dashboard"
+description = "RackFit Studio API: shop, accounts, checkout, community designs, photo try-on and admin dashboard"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.28.1",
     "pillow>=12.0.0",
     "fastapi[standard]>=0.128.0",
+    "jinja2>=3.1.6",
     "psycopg2-binary>=2.9.11",
     "pydantic-settings>=2.12.0",
     "python-decouple>=3.8",

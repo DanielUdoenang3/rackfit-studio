@@ -82,3 +82,31 @@ def check_garment_upload(data: bytes) -> str:
         if min(image.size) < MIN_EDGE:
             raise ValueError(f"The garment picture must be at least {MIN_EDGE} pixels on each side.")
     return fmt
+
+
+def clean_artwork(data: bytes) -> bytes:
+    """
+    Redraws a picture from the tee designer as a new PNG, keeping its transparency. Whatever was
+    hidden in the file is left behind, and anything that is not really a picture is refused.
+    """
+    if not data:
+        raise ValueError("The picture is empty.")
+    if len(data) > MAX_GARMENT_BYTES:
+        raise ValueError("The picture is over 10 MB.")
+    try:
+        with Image.open(BytesIO(data), formats=["PNG", "JPEG", "WEBP"]) as source:
+            if source.width * source.height > MAX_PIXELS:
+                raise ValueError("The picture is too large.")
+            page = ImageOps.exif_transpose(source).convert("RGBA")
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError("That file could not be read as a PNG, JPEG or WebP picture.") from error
+    if min(page.size) < MIN_EDGE:
+        raise ValueError(f"The picture must be at least {MIN_EDGE} pixels on each side.")
+    page.thumbnail((MAX_EDGE, MAX_EDGE), Image.Resampling.LANCZOS)
+    output = BytesIO()
+    clean = Image.new("RGBA", page.size)
+    clean.paste(page)
+    clean.save(output, "PNG")
+    return output.getvalue()

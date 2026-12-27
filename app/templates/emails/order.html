@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block label %}Order {{ order.order_number }}{% endblock %}
+{% block content %}
+{# Where the order is now #}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-bottom:30px;"><tr>
+{% for step in ["Paid", "On its way", "Delivered"] %}
+{% set done = loop.index <= steps_done %}
+<td width="33.33%" valign="top" style="{% if not loop.last %}padding-right:8px;{% endif %}">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td height="6" bgcolor="{{ '#6747e0' if done else '#e6e0f0' }}" style="height:6px;line-height:6px;font-size:1px;border-radius:3px;background-color:{{ '#6747e0' if done else '#e6e0f0' }};">&nbsp;</td></tr></table>
+  <div style="padding-top:8px;font-size:13px;line-height:1.4;{{ 'font-weight:700;color:#18141f;' if done else 'color:#756c82;' }}">{% if done %}&#10003; {% endif %}{{ step }}</div>
+</td>
+{% endfor %}
+</tr></table>
+
+<p style="margin:0 0 26px;">Hi {{ name }}, {{ message }}</p>
+
+<p style="margin:0 0 6px;font-size:17px;font-weight:700;color:#18141f;">What you bought</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{% for item in order['items'] %}
+<tr>
+  {% if item.picture_url %}<td width="72" valign="top" style="padding:14px 14px 14px 0;border-bottom:1px solid #e6e0f0;"><img src="{{ item.picture_url }}" width="58" alt="" style="display:block;width:58px;height:auto;border-radius:10px;background-color:#f6f4fa;"></td>{% endif %}
+  <td valign="top" {% if not item.picture_url %}colspan="2" {% endif %}style="padding:14px 0;border-bottom:1px solid #e6e0f0;line-height:1.5;">
+    <strong style="color:#18141f;">{{ item.product_name }}</strong><br>
+    <span style="font-size:14px;color:#655c72;">Colour: {{ item.colour_label }}<br>Size: {{ item.size_label }}<br>Quantity: {{ item.quantity }}</span><br>
+    <strong style="color:#18141f;">{{ item.line_total | naira }}</strong>
+  </td>
+</tr>
+{% endfor %}
+</table>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:12px;">
+<tr><td style="padding:4px 0;color:#655c72;">Items</td><td align="right" style="padding:4px 0;">{{ order.subtotal | naira }}</td></tr>
+<tr><td style="padding:4px 0;color:#655c72;">Delivery</td><td align="right" style="padding:4px 0;">{{ order.delivery_fee | naira if order.delivery_fee else "Free" }}</td></tr>
+</table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:12px;"><tr>
+<td bgcolor="#cdf24a" style="padding:16px 20px;background-color:#cdf24a;border-radius:14px;color:#18141f;">
+  <div style="font-size:14px;font-weight:700;line-height:1.4;">Total you paid</div>
+  <div style="font-size:26px;font-weight:800;line-height:1.25;letter-spacing:-0.5px;">{{ order.total | naira }}</div>
+</td>
+</tr></table>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 28px;"><tr>
+<td bgcolor="#f6f4fa" style="padding:18px 20px;background-color:#f6f4fa;border-radius:14px;font-size:15px;line-height:1.6;">
+  <strong style="color:#18141f;">{{ address_heading }}</strong><br>
+  {{ order.delivery_address.name }}<br>{{ order.delivery_address.street }}<br>{{ order.delivery_address.city }}, {{ order.delivery_address.state }}<br>{{ order.delivery_address.phone | phone }}
+</td></tr></table>
+
+<a class="button" href="{{ order_url }}" style="display:block;padding:16px 20px;text-align:center;background-color:#18141f;color:#ffffff;border-radius:999px;font-size:16px;font-weight:700;text-decoration:none;">See your order</a>
+{% endblock %}

@@ -1,6 +1,6 @@
 """
 Admin view of photo try-ons: a list, daily statistics, credits used, and Clothsy's balance.
-Nothing here can identify a shopper: no session ids, photos or addresses are shown.
+Nothing here can identify a shopper: no customer ids, photos or addresses are shown.
 """
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional

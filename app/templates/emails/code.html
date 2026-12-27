@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block label %}Account{% endblock %}
+{% block content %}
+<p style="margin:0 0 18px;">Hi {{ name }}, this is your code:</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td align="center" bgcolor="#cdf24a" style="padding:26px 12px 22px;background-color:#cdf24a;border-radius:18px;">
+  <div class="code" style="padding-left:6px;font-family:'Courier New',Courier,monospace;font-size:36px;line-height:1.1;font-weight:700;letter-spacing:6px;white-space:nowrap;color:#18141f;">{{ code }}</div>
+  <div style="margin-top:10px;font-size:14px;color:#38313f;">It stops working after {{ minutes }} minutes</div>
+</td></tr></table>
+
+<p style="margin:28px 0 10px;font-size:17px;font-weight:700;color:#18141f;">What to do</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+{% for step in steps %}
+<tr>
+  <td width="38" valign="top" style="padding:7px 0;"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td width="26" height="26" align="center" valign="middle" bgcolor="#18141f" style="background-color:#18141f;border-radius:13px;font-size:13px;line-height:26px;font-weight:700;color:#ffffff;">{{ loop.index }}</td></tr></table></td>
+  <td valign="top" style="padding:7px 0;font-size:16px;line-height:26px;">{{ step }}</td>
+</tr>
+{% endfor %}
+</table>
+
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:26px;"><tr>
+<td bgcolor="#f6f4fa" style="padding:16px 20px;background-color:#f6f4fa;border-radius:14px;font-size:14px;line-height:1.6;">
+  <strong style="color:#18141f;">Keep this code to yourself.</strong> RackFit will never ask you for it.<br>{{ ignore }}
+</td></tr></table>
+{% endblock %}

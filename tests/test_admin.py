@@ -125,101 +125,13 @@ async def test_admin_routes_need_a_token(client, redis_cache):
         assert response.json() == {"status": "failure", "status_code": 401, "message": "Not authenticated", "data": {}}
 
 
-# ─── Products ───────────────────────────────────────────────────────────────────
-
-async def test_product_crud_and_public_catalogue(client, cache, super_admin, fake_cloudinary):
-    headers = await auth(client)
-    created = await client.post("/api/v1/admin/products", headers=headers, json={
-        "id": "halo-bomber", "name": "Halo Bomber", "price": 45000, "sizes": ["S", "M", "L"],
-        "colourways": [{"id": "lilac", "label": "Lilac", "hex_code": "#b9a3e3"}],
-    })
-    assert created.status_code == 201
-    product = created.json()["data"]
-    assert product["id"] == "halo-bomber" and product["colourways"][0]["variant_id"] == "halo-bomber.lilac"
-    assert product["photo_try_on"] is False  # No garment picture yet
-
-    # Public list is cached...
-    public = (await client.get("/api/v1/products")).json()["data"]
-    assert public["total"] == 1 and "uuid" not in public["products"][0]
-
-    # ...and admin changes clear it at once
-    await client.patch("/api/v1/admin/products/halo-bomber", headers=headers, json={"name": "Halo Bomber Jacket"})
-    assert (await client.get("/api/v1/products")).json()["data"]["products"][0]["name"] == "Halo Bomber Jacket"
-
-    # Garment picture → photo try-on is offered
-    uploaded, deleted = fake_cloudinary
-    upload = await client.post(
-        "/api/v1/admin/products/halo-bomber/colourways/lilac/garment-image",
-        headers=headers, files={"file": ("lilac.png", transparent_png(), "image/png")},
-    )
-    assert upload.status_code == 200 and uploaded == ["halo-bomber.lilac"]
-    assert upload.json()["data"]["garment_image_url"].startswith("https://res.cloudinary.com/")
-    assert (await client.get("/api/v1/products/halo-bomber")).json()["data"]["photo_try_on"] is True
-
-    # Colourways
-    added = await client.post("/api/v1/admin/products/halo-bomber/colourways", headers=headers, json={"id": "sand", "label": "Sand"})
-    assert added.status_code == 201
-    clash = await client.post("/api/v1/admin/products/halo-bomber/colourways", headers=headers, json={"id": "sand", "label": "Sand"})
-    assert clash.status_code == 409
-    hidden = await client.patch("/api/v1/admin/products/halo-bomber/colourways/sand", headers=headers, json={"available": False})
-    assert hidden.json()["data"]["available"] is False
-    assert (await client.delete("/api/v1/admin/products/halo-bomber/colourways/sand", headers=headers)).status_code == 200
-
-    # Listing, search, hiding
-    listing = (await client.get("/api/v1/admin/products?search=halo", headers=headers)).json()["data"]
-    assert listing["pagination"]["total"] == 1
-    await client.patch("/api/v1/admin/products/halo-bomber", headers=headers, json={"is_active": False})
-    assert (await client.get("/api/v1/products")).json()["data"]["total"] == 0
-    assert (await client.get("/api/v1/products/halo-bomber")).status_code == 404
-
-    # Delete removes the Cloudinary picture too
-    assert (await client.delete("/api/v1/admin/products/halo-bomber", headers=headers)).status_code == 200
-    assert deleted == ["rackfit/garments/halo-bomber.lilac"]
-    assert (await client.get("/api/v1/admin/products/halo-bomber", headers=headers)).status_code == 404
-
-
-async def test_product_validation(client, redis_cache, super_admin):
-    headers = await auth(client)
-    bad = await client.post("/api/v1/admin/products", headers=headers, json={"id": "Bad Slug!", "name": "X", "modes": ["photo", "tv"]})
-    assert bad.status_code == 422
-    body = bad.json()
-    assert body["status"] == "failure" and {e["field"] for e in body["data"]["errors"]} == {"id", "modes"}
-
-    await client.post("/api/v1/admin/products", headers=headers, json={"id": "halo-bomber", "name": "Halo"})
-    dup = await client.post("/api/v1/admin/products", headers=headers, json={"id": "halo-bomber", "name": "Halo"})
-    assert dup.status_code == 409
-
-
-async def test_garment_upload_checks(client, redis_cache, super_admin, fake_cloudinary):
-    headers = await auth(client)
-    await client.post("/api/v1/admin/products", headers=headers, json={
-        "id": "halo-bomber", "name": "Halo", "colourways": [{"id": "lilac", "label": "Lilac"}],
-    })
-    path = "/api/v1/admin/products/halo-bomber/colourways/lilac/garment-image"
-    not_image = await client.post(path, headers=headers, files={"file": ("x.png", b"not an image", "image/png")})
-    tiny = await client.post(path, headers=headers, files={"file": ("x.png", make_photo("PNG", (100, 100)), "image/png")})
-    assert not_image.status_code == tiny.status_code == 400
-    missing = await client.post("/api/v1/admin/products/halo-bomber/colourways/teal/garment-image", headers=headers,
-                                files={"file": ("x.png", transparent_png(), "image/png")})
-    assert missing.status_code == 404
-
-
-async def test_garment_upload_without_cloudinary(client, redis_cache, super_admin, monkeypatch):
-    monkeypatch.setattr(storage, "is_configured", lambda: False)
-    headers = await auth(client)
-    await client.post("/api/v1/admin/products", headers=headers, json={"id": "halo", "name": "Halo", "colourways": [{"id": "lilac", "label": "Lilac"}]})
-    response = await client.post("/api/v1/admin/products/halo/colourways/lilac/garment-image", headers=headers,
-                                 files={"file": ("x.png", transparent_png(), "image/png")})
-    assert response.status_code == 503 and "CLOUDINARY_URL" in response.json()["message"]
-
-
 # ─── Try-on statistics ──────────────────────────────────────────────────────────
 
 async def test_try_on_list_and_stats(client, cache, super_admin, db):
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc)
     for i, (status, code) in enumerate([("ready", None), ("ready", None), ("failed", "GENERATION_FAILED"), ("failed", "TIMED_OUT"), ("pending", None)]):
-        db.add(TryOn(session_id=f"s{i}", idempotency_key=f"k{i}", variant_id="halo-bomber.lilac", title="Halo Bomber, Lilac",
+        db.add(TryOn(idempotency_key=f"k{i}", variant_id="halo-bomber.lilac", title="Halo Bomber, Lilac",
                      consent_version="2026-12-15", status=status, failure_code=code, created_at=now - timedelta(seconds=60),
                      finished_at=now - timedelta(seconds=30) if status != "pending" else None, expires_at=now + timedelta(hours=1)))
     db.add_all([CreditEvent(try_on_id="a", change=-1, reason="started") for _ in range(4)] + [CreditEvent(try_on_id="a", change=1, reason="provider_failed")])
@@ -228,7 +140,7 @@ async def test_try_on_list_and_stats(client, cache, super_admin, db):
     headers = await auth(client)
     listing = (await client.get("/api/v1/admin/try-ons?status=failed", headers=headers)).json()["data"]
     assert listing["pagination"]["total"] == 2
-    assert "session_id" not in listing["try_ons"][0]
+    assert "customer_id" not in listing["try_ons"][0]
 
     stats = (await client.get("/api/v1/admin/try-ons/stats?days=7", headers=headers)).json()["data"]
     assert len(stats["series"]) == 7
@@ -253,14 +165,6 @@ async def test_clothsy_account_when_simulated(client, redis_cache, super_admin, 
 
 
 async def test_swagger_authorize_button(client, redis_cache, super_admin):
-    response = await client.post("/api/v1/admin/auth/token", data={"username": "boss@rackfit.com", "password": PASSWORD})
-    assert response.status_code == 200 and response.json()["token_type"] == "bearer"
-    token = response.json()["access_token"]
-    assert (await client.get("/api/v1/admin/auth/profile", headers={"Authorization": f"Bearer {token}"})).status_code == 200
-    assert (await client.post("/api/v1/admin/auth/token", data={"username": "boss@rackfit.com", "password": "nope"})).status_code == 401
-
-
-async def test_swagger_authorize_button(client, redis_cache, super_admin):
     """The /docs Authorize button posts a form to /auth/token."""
     ok = await client.post("/api/v1/admin/auth/token", data={"username": "boss@rackfit.com", "password": PASSWORD})
     assert ok.status_code == 200 and ok.json()["token_type"] == "bearer"
@@ -276,27 +180,3 @@ async def test_plain_error_has_empty_data(client, redis_cache):
     assert response.json() == {"status": "failure", "status_code": 404, "message": "Product not found.", "data": {}}
 
 
-async def test_single_product_is_cached_and_cleared_by_admin_changes(client, cache, super_admin, fake_cloudinary, db):
-    from sqlalchemy import text
-    headers = await auth(client)
-    await client.post("/api/v1/admin/products", headers=headers, json={"id": "halo-bomber", "name": "Halo Bomber"})
-    assert (await client.get("/api/v1/products/halo-bomber")).json()["data"]["name"] == "Halo Bomber"
-
-    # Served from the cache: a change made behind the API's back is not seen...
-    db.execute(text("UPDATE products SET name = 'Changed directly' WHERE slug = 'halo-bomber'"))
-    db.commit()
-    assert (await client.get("/api/v1/products/halo-bomber")).json()["data"]["name"] == "Halo Bomber"
-
-    # ...but any admin change clears it at once
-    await client.post("/api/v1/admin/products/halo-bomber/colourways", headers=headers, json={"id": "lilac", "label": "Lilac"})
-    fresh = (await client.get("/api/v1/products/halo-bomber")).json()["data"]
-    assert fresh["name"] == "Changed directly" and fresh["colourways"][0]["id"] == "lilac"
-
-    # Renaming the id clears the old address too
-    await client.patch("/api/v1/admin/products/halo-bomber", headers=headers, json={"id": "halo-jacket"})
-    assert (await client.get("/api/v1/products/halo-bomber")).status_code == 404
-    assert (await client.get("/api/v1/products/halo-jacket")).status_code == 200
-
-    # Hiding it clears it too
-    await client.patch("/api/v1/admin/products/halo-jacket", headers=headers, json={"is_active": False})
-    assert (await client.get("/api/v1/products/halo-jacket")).status_code == 404

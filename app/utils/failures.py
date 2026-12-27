@@ -11,7 +11,8 @@ Every try-on error is sent in the same envelope as error_response():
     }
 
 The messages come word for word from the frontend's src/domain/try-on/failures.ts,
-because the site shows them to shoppers exactly as sent.
+because the site shows them to shoppers exactly as sent. SESSION_REQUIRED is the exception: the
+code is unchanged, but photo try-on now needs a customer account, so its message says to sign in.
 """
 from dataclasses import dataclass
 from typing import Dict, Optional
@@ -35,7 +36,7 @@ FAILURES: Dict[str, FailureInfo] = {
     "PHOTO_REJECTED": FailureInfo(422, False, "The photo was not accepted. Use a clear, well-lit photo of one adult facing the camera."),
     "GARMENT_REJECTED": FailureInfo(422, False, "This garment image was not accepted. Try another piece."),
     "PRODUCT_UNAVAILABLE": FailureInfo(422, False, "Photo try-on is not offered for this piece."),
-    "SESSION_REQUIRED": FailureInfo(401, False, "Your session ended. Reload the page to start again."),
+    "SESSION_REQUIRED": FailureInfo(401, False, "Sign in to try pieces on your photo."),
     "FORBIDDEN": FailureInfo(403, False, "That request came from somewhere else and was blocked."),
     "NOT_FOUND": FailureInfo(404, False, "That try-on is no longer here."),
     "RATE_LIMITED": FailureInfo(429, True, "Too many try-ons at once. Wait a moment and try again."),

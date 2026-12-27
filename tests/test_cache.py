@@ -5,7 +5,7 @@ import fakeredis
 import pytest
 
 from app.utils.cache import PostgresCache, RedisCache, ResilientCache, get_or_set, set_cache
-from tests.conftest import ORIGIN, form, make_photo
+from tests.conftest import ORIGIN, form, make_photo, product_input, sign_in
 from tests.test_admin import auth, super_admin  # noqa: F401  (fixture)
 
 
@@ -57,6 +57,7 @@ async def test_site_keeps_working_when_redis_dies(client, flaky, product, simula
     assert (await client.get("/api/v1/products")).status_code == 200
     assert (await client.get("/api/v1/products/halo-bomber")).status_code == 200
     assert (await client.get("/api/v1/photo-status")).status_code == 200
+    sign_in(client)
     started = await client.post("/api/v1/try-ons", data=form(), files={"photo": ("a.jpg", make_photo(), "image/jpeg")}, headers=ORIGIN)
     assert started.status_code == 202
     health = (await client.get("/api/v1/health")).json()["data"]
@@ -116,6 +117,7 @@ async def test_product_replies_carry_an_etag_and_answer_304(client, cache, produ
 
 
 async def test_try_on_replies_are_never_publicly_cacheable(client, cache, product, simulated):
+    sign_in(client)
     started = await client.post("/api/v1/try-ons", data=form(), files={"photo": ("a.jpg", make_photo(), "image/jpeg")}, headers=ORIGIN)
     assert started.headers["cache-control"] == "no-store"
     polled = await client.get(f"/api/v1/try-ons/{started.json()['data']['id']}")
@@ -125,7 +127,8 @@ async def test_try_on_replies_are_never_publicly_cacheable(client, cache, produc
 async def test_unknown_product_then_created_shows_up_at_once(client, cache, super_admin):  # noqa: F811
     assert (await client.get("/api/v1/products/new-coat")).status_code == 404   # "Not found" is now cached
     headers = await auth(client)
-    await client.post("/api/v1/admin/products", headers=headers, json={"id": "new-coat", "name": "New Coat"})
+    created = await client.post("/api/v1/admin/products", headers=headers, json=product_input("new-coat", name="New Coat"))
+    assert created.status_code == 201
     assert (await client.get("/api/v1/products/new-coat")).status_code == 200   # Cleared on create
 
 
@@ -134,6 +137,7 @@ async def test_variant_lookup_is_cached_and_cleared_by_admin(client, cache, prod
 
     from app.utils.database import engine
 
+    sign_in(client)
     first = await client.post("/api/v1/try-ons", data=form(key="key-000000000000000a"),
                               files={"photo": ("a.jpg", make_photo(), "image/jpeg")}, headers=ORIGIN)
     assert first.status_code == 202
@@ -161,7 +165,7 @@ async def test_admin_stats_are_cached_but_today_is_live(client, cache, super_adm
     headers = await auth(client)
     first = (await client.get("/api/v1/admin/try-ons/stats?days=7", headers=headers)).json()["data"]
     now = datetime.now(timezone.utc)
-    db.add(TryOn(session_id="s", idempotency_key="k", variant_id="a.b", title="A, B", consent_version="2026-12-15",
+    db.add(TryOn(idempotency_key="k", variant_id="a.b", title="A, B", consent_version="2026-12-15",
                  status="ready", created_at=now, finished_at=now, expires_at=now + timedelta(hours=1)))
     db.commit()
     day = now.strftime("%Y%m%d")

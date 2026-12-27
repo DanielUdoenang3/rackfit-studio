@@ -11,31 +11,43 @@ products, colourways and garment pictures, and watching photo try-ons and Cloths
 |---|---|
 | **Auth** | Sign in, refresh the token, view and edit their profile, change password |
 | **Admins** (super admin only) | List, create, activate and deactivate admins |
-| **Products** | Create, list, search, edit, hide and delete products |
+| **Products** | Create, import, list, search, edit, hide and delete products (sizes, measurements, fit, asset, rights) |
 | **Colourways** | Add, edit, hide and delete the colours of a product |
-| **Garment pictures** | Upload the picture Clothsy dresses shoppers in (stored on Cloudinary) |
+| **Pictures** | Garment pictures for photo try-on, and display pictures for seller-added colours (Cloudinary) |
 | **Try-ons** | List every photo try-on; daily statistics; credits used; speed |
 | **Clothsy** | See how many credits are left |
+| **Settings** | The flat delivery fee; whether designs need approval; what is connected |
+| **Stock** | How many are left of each colour and size; what is running low |
+| **Orders** | List, search, ship, deliver, cancel, record refunds |
+| **Customers** | List and search (read only) |
+| **Community designs** | Check reports, hide or publish designs |
 
-### How products relate to photo try-on
+### Products follow the shop's catalogue contract
+
+Products are stored and served in **exactly the shape of the shop's catalogue contract**
+(`productSchema` in the frontend's `src/domain/catalog/schema.ts`): camelCase fields, the same
+enums and the same rules. What the admin saves is what the shop renders, with no translation in
+between. If the dashboard is written in TypeScript, it can import that schema and its `Product`
+type to build and check its forms.
 
 ```
-Product  "halo-bomber"  (modes: rack, avatar, photo)
- ├── Colourway "lilac"  → variant_id "halo-bomber.lilac"  → garment picture on Cloudinary ✅ photo try-on offered
- └── Colourway "sand"   → variant_id "halo-bomber.sand"   → no picture yet              ❌ not offered
+Product "halo-bomber"  modes: rack · avatar · photo · fit
+ ├── sizes:  m (chest 108 cm) · xxl (chest 132 cm)     → fit engine, A/B avatar compare
+ ├── easeBands: chest 8–14 cm (critical)                → fit verdicts
+ ├── asset: top · nylon · v1 · fitted m, xxl            → which 3D files the renderer loads
+ ├── Colourway "lilac" → variant "halo-bomber.lilac" → garment picture ✅  photo: true  (try-on offered)
+ └── Colourway "sand"  → variant "halo-bomber.sand"  → no picture yet  ❌  photo: false
 ```
 
-Photo try-on is offered for a colourway only when **all** of these are true:
+Photo try-on is offered for a colour only when **all** of these are true:
 
-1. The product is active (`is_active: true`).
-2. The product's `modes` includes `"photo"`. Leave it out for shoes and hats; Clothsy only
-   documents garments.
-3. The colourway is available (`available: true`).
-4. The colourway has a garment picture.
+1. The product is active (`isActive: true`).
+2. Its `modes` include `"photo"` (never allowed for shoes or accessories: Clothsy documents garments only).
+3. The colour is available (`available: true`).
+4. The colour has a garment picture, which is what turns its `photo` flag on.
 
-The shop reads products from `GET /api/v1/products`. Every admin change clears the shop's
-product caches (the list, the product, and its try-on lookup), so changes show up at once on
-the server. Browsers may keep a copy for up to a minute (HTTP caching).
+Every admin change clears the shop's product caches (the list, the product and its try-on lookup),
+so changes show up at once on the server. Browsers may keep a copy for up to a minute.
 
 ---
 
@@ -241,59 +253,83 @@ email gets `409`.
 
 ## Product Endpoints
 
-In every path, `{product_id}` can be the product's `id` (slug, e.g. `halo-bomber`) or its
-`uuid`, and `{colourway_id}` can be the colour's `id` (e.g. `lilac`) or its `uuid`.
+In every path, `{product_id}` can be the product's `id` (e.g. `halo-bomber`) or its `uuid`, and
+`{colourway_id}` the colour's `id` (e.g. `lilac`) or its `uuid`.
 
-### The admin product object
+### The product object
+
+Request bodies and replies use the catalogue shape. Admin replies add a few backend-only fields
+(marked **admin**).
 
 ```json
 {
   "id": "halo-bomber",
-  "uuid": "0193f1d2-8a01-7c22-b1e3-2f9a6d4c8e10",
   "name": "Halo Bomber",
-  "description": "Cropped satin bomber.",
-  "category": "outerwear",
-  "price": 45000.0,
-  "currency": "NGN",
-  "sizes": ["S", "M", "L"],
-  "modes": ["rack", "avatar", "photo"],
-  "photo_try_on": true,
-  "is_active": true,
-  "sort_order": 0,
-  "created_at": "2026-12-22T06:40:00.000000+00:00",
-  "updated_at": "2026-12-22T06:41:00.000000+00:00",
-  "colourways": [
+  "category": "tops",
+  "summary": "Cropped satin bomber with a ribbed hem.",
+  "material": "100% recycled nylon, polyester lining",
+  "stretch": "none",
+  "price": { "amount": 45000, "currency": "NGN", "placeholder": true },
+  "hero": true,
+  "fresh": false,
+  "modes": ["rack", "avatar", "photo", "fit"],
+  "colorways": [
     {
-      "id": "lilac",
-      "uuid": "0193f1d2-8a02-7d33-a4c1-7e2b9f0d1a22",
-      "variant_id": "halo-bomber.lilac",
-      "label": "Lilac",
-      "hex_code": "#B9A3E3",
-      "available": true,
-      "garment_image_url": "https://res.cloudinary.com/<cloud>/image/upload/v1734/rackfit/garments/halo-bomber.lilac.png",
-      "sort_order": 0,
-      "created_at": "2026-12-22T06:40:00.000000+00:00",
-      "updated_at": "2026-12-22T06:41:00.000000+00:00"
+      "id": "lilac", "label": "Lilac", "hex": "#b9a3e3", "trimHex": "#2b2140", "available": true,
+      "photo": true,
+      "uuid": "0193f1d2-8a02-7d33-a4c1-7e2b9f0d1a22", "variantId": "halo-bomber.lilac",
+      "garmentImageUrl": "https://res.cloudinary.com/<cloud>/image/upload/v1734/rackfit/garments/halo-bomber.lilac.png",
+      "sortOrder": 0, "createdAt": "...", "updatedAt": "..."
     }
-  ]
+  ],
+  "sizes": [
+    { "id": "m", "label": "M", "system": "alpha", "provenance": "sample-spec", "available": true,
+      "garment": { "chest": 108, "waist": 100, "length": 62, "sleeve": 61, "shoulder": 46 } },
+    { "id": "xxl", "label": "XXL", "system": "alpha", "provenance": "sample-spec", "available": true,
+      "garment": { "chest": 132, "waist": 124, "length": 68, "sleeve": 64, "shoulder": 52 } }
+  ],
+  "defaultSizeId": "m",
+  "compareSizeIds": ["m", "xxl"],
+  "easeBands": { "chest": { "min": 8, "max": 14, "critical": true } },
+  "asset": { "kind": "top", "finish": "nylon", "version": 1, "coversFootCm": 0, "fittedSizeIds": ["m", "xxl"] },
+  "rights": { "owner": "RackFit Studio", "license": "Original work" },
+  "uuid": "0193f1d2-8a01-7c22-b1e3-2f9a6d4c8e10",
+  "isActive": true,
+  "sortOrder": 0,
+  "createdAt": "2026-12-26T21:40:00.000000+00:00",
+  "updatedAt": "2026-12-26T21:41:00.000000+00:00"
 }
 ```
 
 | Field | Rules |
 |---|---|
-| `id` | Lowercase letters, digits, single dashes. Max 64. Unique. This is the public id |
+| `id` | Lowercase letters, digits and single dashes, max 64. Unique. The public id |
 | `name` | 1–120 characters (sent to Clothsy as "Name, Colour") |
-| `price` | Optional, ≥ 0, two decimals |
-| `currency` | 3 letters, default `NGN` |
-| `modes` | Any of `rack`, `avatar`, `photo` |
-| colourway `id` | Same rules as product `id`, unique within the product |
-| `hex_code` | Optional, like `#B9A3E3` |
+| `category` | `tops`, `bottoms`, `shoes`, `accessories` |
+| `summary`, `material` | Required text |
+| `stretch` | `none`, `low`, `high`, or `null` when the seller has not said (the UI must not guess) |
+| `price` | `amount` ≥ 0 (2 decimals), `currency` 3 letters, `placeholder` true for a sample price |
+| `hero`, `fresh` | Featured / shown as new |
+| `modes` | Any of `rack`, `avatar`, `photo`, `fit`. `photo` is refused for shoes and accessories. `fit` needs at least one critical ease band |
+| `sizes` | At least one. Each: `id` (unique), `label`, `system` (`alpha`, `EU`, `one-size`), `garment` measurements, optional `footLengthMm` (150–350, footwear), `provenance` (`measured`, `sample-spec`, `estimated`), `available` |
+| `garment` | Finished garment measurements in cm, all optional: `shoulder`, `chest`, `waist`, `hip`, `thigh`, `inseam`, `length`, `sleeve` (0 = sleeveless, ≤ 120), `bicep`, `cuff`, `hem`, `rise`. Each > 0 and ≤ 320. Circumferences are the full way around |
+| `defaultSizeId` | Must be one of the sizes |
+| `compareSizeIds` | Optional pair of sizes for the opening A/B comparison |
+| `easeBands` | Per fit point: `{ min, max, critical }` with `min < max`, the intended garment-minus-body ease for this product |
+| `asset` | `kind` (`top`, `trousers`, `skirt`, `shoe`, `headwear`, `eyewear`, `bag`), `finish` (`nylon`, `canvas`, `fleece`, `jersey`, `poplin`, `linen`, `twill`, `denim`, `corduroy`, `ripstop`, `suede`, `leather`, `mesh`, `knit`, `acetate`), `version` (bump when the 3D geometry changes), `coversFootCm` (0–40, footwear), `fittedSizeIds` (sizes with their own avatar geometry) |
+| `rights` | `owner` and `license` of the product's imagery and assets |
+| colour `hex`, `trimHex` | Like `#b9a3e3` (stored lowercase) |
+| colour `photo` | **Read-only.** `true` exactly when the colour has a garment picture |
+| colour `picture` | **Read-only.** Present when a colour picture is uploaded |
+| `isActive`, `sortOrder` | **admin.** Hidden products are not served to the shop |
+
+Unknown fields are refused, so a typo never silently does nothing.
 
 ### 6. List products
 
-**Endpoint:** `GET /products?page=1&page_size=20&search=bomber&is_active=true`
+**Endpoint:** `GET /products?page=1&page_size=20&search=bomber&category=tops&is_active=true`
 
-Includes hidden products. `search` matches name, id and category.
+Includes hidden products. `search` matches name, id and material.
 
 ```json
 {
@@ -301,7 +337,7 @@ Includes hidden products. `search` matches name, id and category.
   "status_code": 200,
   "message": "Products retrieved successfully.",
   "data": {
-    "products": [ { "...": "admin product object" } ],
+    "products": [ { "...": "product object" } ],
     "pagination": { "page": 1, "page_size": 20, "total": 1, "total_pages": 1 }
   }
 }
@@ -309,7 +345,8 @@ Includes hidden products. `search` matches name, id and category.
 
 ### 7. Create a product
 
-**Endpoint:** `POST /products`. **Success:** `201`.
+**Endpoint:** `POST /products` with a full product, including at least one colourway.
+**Success:** `201`.
 
 ```typescript
 await adminRequest('/products', {
@@ -317,99 +354,140 @@ await adminRequest('/products', {
   body: JSON.stringify({
     id: 'halo-bomber',
     name: 'Halo Bomber',
-    description: 'Cropped satin bomber.',
-    category: 'outerwear',
-    price: 45000,
-    sizes: ['S', 'M', 'L'],
-    modes: ['rack', 'avatar', 'photo'],
-    colourways: [
-      { id: 'lilac', label: 'Lilac', hex_code: '#B9A3E3' },
-      { id: 'sand', label: 'Sand', hex_code: '#D8C3A5' },
+    category: 'tops',
+    summary: 'Cropped satin bomber with a ribbed hem.',
+    material: '100% recycled nylon, polyester lining',
+    stretch: 'none',
+    price: { amount: 45000, currency: 'NGN', placeholder: true },
+    modes: ['rack', 'avatar', 'photo', 'fit'],
+    colorways: [
+      { id: 'lilac', label: 'Lilac', hex: '#b9a3e3', trimHex: '#2b2140' },
+      { id: 'black', label: 'Black', hex: '#111111', trimHex: '#333333' },
     ],
+    sizes: [
+      { id: 'm', label: 'M', system: 'alpha', provenance: 'sample-spec', garment: { chest: 108, length: 62 } },
+      { id: 'xxl', label: 'XXL', system: 'alpha', provenance: 'sample-spec', garment: { chest: 132, length: 68 } },
+    ],
+    defaultSizeId: 'm',
+    compareSizeIds: ['m', 'xxl'],
+    easeBands: { chest: { min: 8, max: 14, critical: true } },
+    asset: { kind: 'top', finish: 'nylon', version: 1, fittedSizeIds: ['m', 'xxl'] },
+    rights: { owner: 'RackFit Studio', license: 'Original work' },
   }),
 });
 ```
 
-**Errors:** `409` id already used, `400` two colourways with the same id, `422` validation.
+Colours keep the order they are sent in (or set `sortOrder`).
 
-### 8. Get one product
+**Errors:** `409` id already used; `422` with the problems listed, e.g.
+
+```json
+{
+  "status": "failure",
+  "status_code": 422,
+  "message": "Validation error.",
+  "data": { "errors": [ { "field": "", "message": "defaultSizeId is not one of the sizes; a product that offers fit guidance needs at least one critical ease band" } ] }
+}
+```
+
+### 8. Import products
+
+**Endpoint:** `POST /products/import` with `{ "products": [ <product>, ... ] }` (up to 500).
+
+Creates new products and replaces existing ones (matched by `id`). **Every product is checked
+first; if any is invalid, nothing is saved** and the `422` lists the problems. Colours are matched
+by `id`: existing ones keep their uploaded pictures, new ones are added, and colours missing from
+the import are removed. The shop's own catalogue entries can be sent as they are: a colour's
+`photo` and `picture` fields are accepted and ignored (they come from uploads).
+
+```json
+{ "status": "success", "status_code": 200, "message": "Imported 2 products.",
+  "data": { "created": ["cloud-runner"], "updated": ["halo-bomber"] } }
+```
+
+On the server, the same import can load garment pictures from a folder in one step:
+
+```bash
+python -m app.scripts.import_catalogue catalogue.json --garments ./garments
+```
+
+`./garments` holds one picture per colour named `<product id>.<colour id>.png`
+(or `.jpg` / `.webp`), e.g. `halo-bomber.lilac.png`. `--pictures ./pictures` does the same for
+colour pictures.
+
+### 9. Get one product
 
 **Endpoint:** `GET /products/{product_id}`. `404` if missing.
 
-### 9. Update a product
+### 10. Update a product
 
-**Endpoint:** `PATCH /products/{product_id}`. Send only what changes.
+**Endpoint:** `PATCH /products/{product_id}`. Send only what changes (camelCase).
 
 ```json
-{ "name": "Halo Bomber Jacket", "price": 47500, "is_active": false }
+{ "name": "Halo Bomber Jacket", "price": { "amount": 47500, "currency": "NGN", "placeholder": false } }
 ```
 
-- `is_active: false` hides the product from the shop without deleting it.
-- Changing `id` changes every `variant_id` of the product. Avoid it once a product is live.
+- Lists and objects (`sizes`, `easeBands`, `asset`, `price`, `rights`, `modes`) are **replaced whole**.
+- The result must still pass every rule, e.g. replacing `sizes` with a set that no longer contains
+  `defaultSizeId` is refused, and nothing changes.
+- `"stretch": null` and `"compareSizeIds": null` clear those fields.
+- `"isActive": false` hides the product from the shop without deleting it.
+- Changing `id` changes every variant id of the product. Avoid it once a product is live.
+- Bump `asset.version` whenever the 3D geometry changes, so no cached asset is mismatched.
+- Colourways are not changed here: use their own endpoints.
 
-### 10. Delete a product
+### 11. Delete a product
 
-**Endpoint:** `DELETE /products/{product_id}`. Deletes the product, all its colourways and
-their pictures on Cloudinary. Past try-on records stay (they keep the old `variant_id`).
-**Ask the admin to confirm first.**
+**Endpoint:** `DELETE /products/{product_id}`. Deletes the product, its colours and all their
+pictures on Cloudinary. Past try-on records stay. **Ask the admin to confirm first.**
 
 ---
 
 ## Colourway Endpoints
 
-### 11. Add a colourway
+### 12. Add a colourway
 
-**Endpoint:** `POST /products/{product_id}/colourways`. **Success:** `201`.
+**Endpoint:** `POST /products/{product_id}/colourways`. **Success:** `201`. Added at the end.
 
 ```json
-{ "id": "midnight", "label": "Midnight", "hex_code": "#1B1F3B", "available": true, "sort_order": 2 }
+{ "id": "midnight", "label": "Midnight", "hex": "#1b1f3b", "trimHex": "#0e1020", "available": true }
 ```
 
 `409` if the product already has that colour id.
 
-### 12. Update a colourway
+### 13. Update a colourway
 
-**Endpoint:** `PATCH /products/{product_id}/colourways/{colourway_id}`
+**Endpoint:** `PATCH /products/{product_id}/colourways/{colourway_id}` with any of `id`, `label`,
+`hex`, `trimHex`, `available`, `sortOrder`. `available: false` stops selling a colour (and photo
+try-on for it) without losing its pictures.
 
-```json
-{ "available": false }
-```
+### 14. Delete a colourway
 
-`available: false` turns off photo try-on for that colour (e.g. sold out) without losing its picture.
-
-### 13. Delete a colourway
-
-**Endpoint:** `DELETE /products/{product_id}/colourways/{colourway_id}`. Also deletes its
-garment picture from Cloudinary.
+**Endpoint:** `DELETE /products/{product_id}/colourways/{colourway_id}`. Also deletes its pictures.
+A product keeps at least one colour (`400` for the last one).
 
 ---
 
-## Garment Pictures
+## Pictures
 
-### 14. Upload a garment picture
-
-**Endpoint:** `POST /products/{product_id}/colourways/{colourway_id}/garment-image`
-(`multipart/form-data`, field `file`).
-
-| Rule | Value |
-|---|---|
-| Formats | PNG, JPEG, WebP |
-| Size | Up to 10 MB |
-| Dimensions | At least 320 px on each side (768 px+ tall recommended) |
-| Best results | The garment alone, front view, transparent or plain background |
+Both kinds go to Cloudinary (`multipart/form-data`, field `file`): PNG, JPEG or WebP, up to 10 MB,
+at least 320 px on each side. Uploading again replaces the picture.
 
 ```typescript
-async function uploadGarment(productId: string, colourId: string, file: File) {
+async function uploadPicture(productId: string, colourId: string, kind: 'garment-image' | 'picture', file: File) {
   const form = new FormData();
   form.append('file', file);
-  return adminRequest(`/products/${productId}/colourways/${colourId}/garment-image`, {
-    method: 'POST',
-    body: form, // don't set Content-Type: the browser adds the boundary
-  });
+  return adminRequest(`/products/${productId}/colourways/${colourId}/${kind}`, { method: 'POST', body: form });
 }
 ```
 
-**Response (200)**
+### 15. Upload a garment picture (photo try-on)
+
+**Endpoint:** `POST /products/{product_id}/colourways/{colourway_id}/garment-image`
+
+The picture Clothsy dresses the shopper in. **Uploading one turns the colour's `photo` on.** Best:
+the garment alone, front view, transparent or plain background (transparent PNGs are placed on
+white before they go to Clothsy). Stored as `<CLOUDINARY_FOLDER>/<product>.<colour>`.
 
 ```json
 {
@@ -417,32 +495,34 @@ async function uploadGarment(productId: string, colourId: string, file: File) {
   "status_code": 200,
   "message": "Garment picture uploaded successfully.",
   "data": {
-    "id": "lilac",
-    "uuid": "0193f1d2-8a02-7d33-a4c1-7e2b9f0d1a22",
-    "variant_id": "halo-bomber.lilac",
-    "label": "Lilac",
-    "hex_code": "#B9A3E3",
-    "available": true,
-    "garment_image_url": "https://res.cloudinary.com/<cloud>/image/upload/v1734870000/rackfit/garments/halo-bomber.lilac.png",
-    "sort_order": 0,
-    "created_at": "2026-12-22T06:40:00.000000+00:00",
-    "updated_at": "2026-12-22T06:45:00.000000+00:00",
+    "id": "lilac", "label": "Lilac", "hex": "#b9a3e3", "trimHex": "#2b2140", "available": true, "photo": true,
+    "uuid": "...", "variantId": "halo-bomber.lilac",
+    "garmentImageUrl": "https://res.cloudinary.com/<cloud>/image/upload/v1734870000/rackfit/garments/halo-bomber.lilac.png",
+    "sortOrder": 0, "createdAt": "...", "updatedAt": "...",
     "image": { "width": 1200, "height": 1600, "format": "png", "bytes": 482113 }
   }
 }
 ```
 
-- Uploading again **replaces** the picture. Clothsy gets the new one on the next try-on.
-- The server places transparent pictures on white before sending them to Clothsy; upload the
-  original, transparent PNGs are fine.
-- **Errors:** `400` not an image / too small / too big, `404` product or colour not found,
-  `413` over 11 MB, `502` Cloudinary upload failed (try again), `503` Cloudinary not
-  configured on the server (`CLOUDINARY_URL` missing).
+**Errors:** `400` not an image / too small, `404` product or colour not found, `413` over 11 MB,
+`502` Cloudinary upload failed (try again), `503` Cloudinary not configured (`CLOUDINARY_URL`).
 
-### 15. Remove a garment picture
+### 16. Remove a garment picture
 
 **Endpoint:** `DELETE /products/{product_id}/colourways/{colourway_id}/garment-image`.
-Photo try-on stops for that colour until a new picture is uploaded.
+Turns `photo` off for that colour.
+
+### 17. Upload a colour picture (shop display)
+
+**Endpoint:** `POST /products/{product_id}/colourways/{colourway_id}/picture`
+
+For a colour added by the seller, which has no rendered still. The shop receives it as the colour's
+`picture`. Same rules and reply as the garment picture.
+
+### 18. Remove a colour picture
+
+**Endpoint:** `DELETE /products/{product_id}/colourways/{colourway_id}/picture`. `picture` is no
+longer sent.
 
 ---
 
@@ -450,7 +530,7 @@ Photo try-on stops for that colour until a new picture is uploaded.
 
 Nothing here can identify a shopper: no session ids, photos or network addresses.
 
-### 16. List try-ons
+### 19. List try-ons
 
 **Endpoint:** `GET /try-ons?page=1&page_size=20&status=failed&variant_id=halo-bomber.lilac&date_from=2026-12-01&date_to=2026-12-22`
 
@@ -488,7 +568,7 @@ All filters are optional. Dates are UTC, `date_to` is inclusive.
 | `refunded` | The try was given back to the shopper's daily limit |
 | `duration_seconds` | Start to finish |
 
-### 17. Statistics
+### 20. Statistics
 
 **Endpoint:** `GET /try-ons/stats?days=7` (1–90 days, UTC)
 
@@ -528,7 +608,7 @@ All filters are optional. Dates are UTC, `date_to` is inclusive.
 - `today.global_used / global_limit`: the whole site's try-ons today against the daily cap
   that protects the credits.
 
-### 18. Clothsy credits
+### 21. Clothsy credits
 
 **Endpoint:** `GET /clothsy/account`
 
@@ -549,26 +629,153 @@ In simulated or off mode: `connected: false`, `credits: null`. If Clothsy can't 
 
 ---
 
+## Settings
+
+### 22. Shop settings
+
+`GET /admin/settings` · `PATCH /admin/settings` (send only what changes)
+
+```json
+{
+  "delivery_fee": 2500.0, "currency": "NGN", "designs_need_approval": false, "design_report_limit": 3,
+  "updated_at": "2026-12-27T10:00:00+00:00",
+  "connected": { "paystack": true, "paystack_live": false, "email": true, "pictures": true, "photo_try_on": "live" }
+}
+```
+
+- **`delivery_fee`** is the flat fee in naira for every order. **Checkout stays closed until it is
+  set.** `0` means free delivery. Orders already placed keep the fee they were placed with.
+- `designs_need_approval`: `false` today, so designs go live at once. `true` holds new ones for an admin.
+- `design_report_limit`: how many different people must report a design before it is hidden.
+- `connected` is read only. Show a warning when something is `false`, or `paystack_live` is `false` in production.
+
+---
+
+## Stock
+
+Every colour in every size has its own number. **A new product has none, so it is sold out until stock is set.**
+
+### 23. A product's stock
+
+`GET /admin/products/{id}/stock` · `PUT /admin/products/{id}/stock`
+
+```json
+{ "items": [ { "colour_id": "lilac", "size_id": "m", "quantity": 5 }, { "colour_id": "ink", "size_id": "l", "quantity": 2 } ] }
+```
+
+`PUT` sets exact numbers (after a count). Anything not listed is left alone. The reply has the whole grid:
+`"stock": { "lilac": { "s": 0, "m": 5 } }`.
+
+### 24. Add or remove
+
+`POST /admin/products/{id}/stock/adjust` with `{ "colour_id", "size_id", "change": 10 }` (or `-2`).
+Use this when a delivery arrives: it is safe while people are buying, because it adds to the current number.
+
+### 25. Running low
+
+`GET /admin/stock/low?at_most=5`: every colour and size with that many or fewer, lowest first.
+
+---
+
+## Orders
+
+```
+processing (placed, not paid) ──Paystack──▶ paid ──▶ shipped ──▶ delivered
+     └───────────────▶ cancelled ◀───────────┴──────────┘
+```
+
+**Only Paystack can make an order `paid`.** An order nobody pays for within an hour is cancelled by
+itself and its stock returns.
+
+### 26. List and open
+
+`GET /admin/orders?status=paid&search=RF-2612&needs_attention=true&page=1` · `GET /admin/orders/{id}`
+
+`search` matches the order number, customer name or email. `data.counts` has the number in each
+status, for tabs. Each order has everything the customer sees, plus `customer`, `payments`,
+`admin_note`, `attention` and **`next_statuses`**: show a button for each.
+
+### 27. Move it along
+
+`PATCH /admin/orders/{id}`
+
+| Field | What |
+|---|---|
+| `status` | `shipped`, `delivered` or `cancelled`. Anything not in `next_statuses` answers `409 WRONG_STATUS` |
+| `admin_note` | Private, e.g. a tracking number |
+| `restock` | When cancelling: put the pieces back? Default yes, unless already shipped |
+| `attention_resolved` | `true` clears the attention message |
+
+**Emails to the customer:** one when the payment arrives, one when you set `delivered`. Never for an unpaid order.
+
+### 28. Record a refund
+
+Refunds are made **by hand in the Paystack dashboard**. Then write it down here:
+`POST /admin/orders/{id}/refund` with `{ "note": "Refunded in Paystack", "amount": 92500 }`. `amount` defaults to
+the full total. This moves no money.
+
+### Orders that need attention
+
+`attention` is set when a person must decide. Put a badge on `needs_attention=true`:
+
+| Message starts with | What happened |
+|---|---|
+| Cancelled after payment | You cancelled a paid order: refund it |
+| Paid after the order was cancelled | They paid too late and it could not be honoured: refund it |
+| Paid twice | Two payments went through: refund the second, by its reference |
+| Paystack received ... | The amount was not what was due. The order was not marked paid |
+
+### 29. Customers
+
+`GET /admin/customers?search=ada`: details, `paid_orders` and `total_spent`. Saved measurements are private and never shown.
+
+---
+
+## Community designs
+
+### 30. List
+
+`GET /admin/designs?reported=true` is the list to check. Also `status=pending|published|hidden`. Each has
+its designer, `reports` (reason and note) and `open_reports`. Drafts are private and never listed.
+
+### 31. Publish or hide
+
+`POST /admin/designs/{id}/review` with `{ "action": "publish" }` or
+`{ "action": "hide", "reason": "Uses a brand's logo" }`. The designer sees the reason and cannot publish
+it again. Either choice settles its open reports.
+
+---
+
 ## Scenarios
 
-### Scenario 1: Adding a new garment end to end
-1. `POST /products` with `id: "halo-bomber"`, `modes: ["rack","avatar","photo"]` and two colourways.
-2. The product appears in the shop list, but `photo_try_on` is `false` (no pictures yet).
+### Scenario 1: Moving the shop's existing catalogue into the backend
+1. Export the shop's products (the objects its `productSchema` validates) to `catalogue.json`,
+   and its garment pictures to a folder as `<product>.<colour>.png`.
+2. Run `python -m app.scripts.import_catalogue catalogue.json --garments ./garments` on the server,
+   or send the JSON to `POST /products/import` and upload pictures one by one.
+3. Every product is checked first; fix any listed problem and run it again (it is safe to repeat).
+4. `GET /api/v1/products` now returns the catalogue; colours with pictures have `photo: true`.
+
+### Scenario 1b: Adding a new garment end to end
+1. `POST /products` with the product, its sizes (with measurements), ease bands, asset and two colours.
+2. It appears in the shop, but each colour has `photo: false` (no garment pictures yet).
 3. `POST /products/halo-bomber/colourways/lilac/garment-image` with a transparent PNG.
-4. `photo_try_on` becomes `true`; `halo-bomber.lilac` can now be tried on. `sand` still can't until it has a picture.
-5. Remember the 3D assets for the rack come from the frontend build.
+4. Lilac now has `photo: true` and can be tried on. Sand can't until it has a picture.
+5. Add the product's 3D files to the frontend build, matching `asset.kind` and `asset.version`,
+   before it can appear on the 3D rack or the avatar.
 
 ### Scenario 2: A colour sells out
 `PATCH /products/halo-bomber/colourways/sand` with `{ "available": false }`. The shop stops
 offering photo try-on for Sand at once. Set it back to `true` when restocked.
 
 ### Scenario 3: Taking a product down for a while
-`PATCH /products/halo-bomber` with `{ "is_active": false }`. It disappears from
+`PATCH /products/halo-bomber` with `{ "isActive": false }`. It disappears from
 `GET /api/v1/products`; its data and pictures stay. Reactivate with `true`.
 
 ### Scenario 4: Shoes or accessories
-Create them with `modes: ["rack"]` (or `["rack","avatar"]`). They never offer photo try-on,
-even if a picture is uploaded.
+Create them with `category: "shoes"` (or `"accessories"`) and `modes: ["rack", "avatar"]`; for
+shoes give each size a `footLengthMm` and the asset a `coversFootCm`. The `photo` mode is refused
+for them, so they never offer photo try-on.
 
 ### Scenario 5: Try-ons keep failing
 `GET /try-ons/stats` shows `failures_by_code: { "GARMENT_REJECTED": 5 }` → Clothsy doesn't
@@ -584,6 +791,16 @@ A super admin calls `POST /auth/admins` with their details and a temporary passw
 in and change it with `POST /auth/change-password`. When they leave,
 `POST /auth/admins/{id}/deactivate` blocks them immediately.
 
-### Scenario 8: The token expired mid-session
+### Scenario 8: Opening the shop for the first time
+1. `PATCH /admin/settings` `{ "delivery_fee": 2500 }`.
+2. Import the catalogue. Its prices are samples in dollars, and **a piece not priced in `NGN` cannot be
+   bought**: `PATCH /admin/products/{id}` with `{ "price": { "amount": 45000, "currency": "NGN", "placeholder": false } }`.
+3. `PUT /admin/products/{id}/stock` for each piece.
+
+### Scenario 9: An order from start to finish
+Filter `status=paid`, pack it, `PATCH` `{ "status": "shipped", "admin_note": "GIG 123" }`, then `{ "status": "delivered" }` when it
+arrives. The customer gets the delivered email.
+
+### Scenario 10: The token expired mid-session
 A call answers `401` → the client calls `POST /auth/refresh` → retries the call. If refresh
 answers `401` too (7 days passed or the admin was deactivated), go to the login page.

@@ -16,7 +16,7 @@ that were running when the server restarted.
 
 Housekeeping, done at the end of each busy spell (at most every 10 minutes):
 - sweeps expired cache rows when the cache lives in PostgreSQL;
-- strips expired try-ons of anything that could link them to a browser, keeping only an
+- strips expired try-ons of anything that could link them to a person, keeping only an
   anonymous record (variant, status, times) for the admin dashboard's statistics.
 """
 import asyncio
@@ -37,7 +37,6 @@ log = logging.getLogger(__name__)
 PAUSE_SECONDS = 2.0
 HOUSEKEEPING_SECONDS = 600
 BATCH = 200
-EXPIRED_SESSION = "expired"
 
 
 async def run_once() -> int:
@@ -58,12 +57,14 @@ async def run_once() -> int:
 
 
 def anonymise_expired() -> int:
-    """After 23 hours a job may no longer be linked to the browser that made it."""
+    """After 23 hours a job may no longer be linked to the person who made it."""
     with SessionLocal() as db:
         rows = db.execute(
             update(TryOn)
-            .where(TryOn.expires_at <= func.now(), TryOn.session_id != EXPIRED_SESSION)
-            .values(session_id=EXPIRED_SESSION, idempotency_key=TryOn.id, result_url=None, provider_job_id=None)
+            .where(TryOn.expires_at <= func.now(), TryOn.customer_id.is_not(None))
+            .values(
+                customer_id=None, idempotency_key=TryOn.id, result_url=None, provider_job_id=None, provider_person_id=None
+            )
             .returning(TryOn.id)
         ).all()
         db.commit()

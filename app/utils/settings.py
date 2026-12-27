@@ -29,13 +29,13 @@ class Settings(BaseSettings):
     # ── App ────────────────────────────────────────────────────────────────────
     ENVIRONMENT: str = config("ENVIRONMENT", default="development")
 
-    # ── Auth (admin dashboard) ─────────────────────────────────────────────────
+    # ── Auth (admins and customers) ───────────────────────────────────────────
     SECRET_KEY: str = config("SECRET_KEY", default="")
     JWT_ALGORITHM: str = config("JWT_ALGORITHM", default="HS256")
     ACCESS_TOKEN_EXPIRES_IN: int = config("ACCESS_TOKEN_EXPIRES_IN", default=3600, cast=int)
     REFRESH_TOKEN_EXPIRES_IN: int = config("REFRESH_TOKEN_EXPIRES_IN", default=604800, cast=int)
 
-    # ── Shopper session cookie ─────────────────────────────────────────────────
+    # ── Keyed digests (emailed codes, address fingerprints) ────────────────────
     SESSION_SECRET: str = config("SESSION_SECRET", default="")
 
     # ── Database (PostgreSQL is the main database) ─────────────────────────────
@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     # Clothsy's docs say 60 or 600 status checks a minute. Plan for the lower one.
     CLOTHSY_POLLS_PER_MINUTE: int = config("CLOTHSY_POLLS_PER_MINUTE", default=50, cast=int)
 
+    # Per signed-in customer. The name is older than customer accounts.
     TRYON_SESSION_DAILY_LIMIT: int = config("TRYON_SESSION_DAILY_LIMIT", default=6, cast=int)
     TRYON_CLIENT_DAILY_LIMIT: int = config("TRYON_CLIENT_DAILY_LIMIT", default=20, cast=int)
     TRYON_GLOBAL_DAILY_LIMIT: int = config("TRYON_GLOBAL_DAILY_LIMIT", default=35, cast=int)
@@ -73,6 +74,22 @@ class Settings(BaseSettings):
     CLOUDINARY_URL: str = config("CLOUDINARY_URL", default="")
     CLOUDINARY_FOLDER: str = config("CLOUDINARY_FOLDER", default="rackfit/garments")
 
+    # ── Paystack (checkout) ────────────────────────────────────────────────────
+    PAYSTACK_SECRET_KEY: str = config("PAYSTACK_SECRET_KEY", default="")
+    PAYSTACK_BASE_URL: str = config("PAYSTACK_BASE_URL", default="https://api.paystack.co")
+    # Where Paystack sends the shopper after paying. Empty means FRONTEND_URL/payment/verify.
+    PAYSTACK_CALLBACK_URL: str = config("PAYSTACK_CALLBACK_URL", default="")
+    # An unpaid order keeps its stock for this long, then is cancelled.
+    ORDER_HOLD_MINUTES: int = config("ORDER_HOLD_MINUTES", default=60, cast=int)
+
+    # ── Resend (email) ─────────────────────────────────────────────────────────
+    RESEND_API_KEY: str = config("RESEND_API_KEY", default="")
+    # The verified sender, e.g. hello@yourdomain.com
+    RESEND_EMAIL: str = config("RESEND_EMAIL", default="")
+
+    # The shop's public address, used for links in emails and the Paystack return page.
+    FRONTEND_URL: str = config("FRONTEND_URL", default="http://localhost:3000")
+
     BASE_DIR: str = str(BASE_DIR)
 
     @field_validator("DATABASE_URL")
@@ -85,7 +102,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check_secrets(self):
-        for name in ("SESSION_SECRET", "SECRET_KEY", "CLOTHSY_API_KEY", "CLOUDINARY_URL"):
+        for name in (
+            "SESSION_SECRET", "SECRET_KEY", "CLOTHSY_API_KEY", "CLOUDINARY_URL",
+            "PAYSTACK_SECRET_KEY", "PAYSTACK_CALLBACK_URL", "RESEND_API_KEY", "RESEND_EMAIL", "FRONTEND_URL",
+        ):
             if getattr(self, name).lstrip().startswith("#"):
                 raise ValueError(f"{name} looks like a comment. In .env, put comments on their own line.")
         if len(self.SESSION_SECRET) < 32:
@@ -94,6 +114,10 @@ class Settings(BaseSettings):
             raise ValueError("SECRET_KEY must be set to at least 32 random characters (used to sign admin JWTs).")
         if self.PHOTO_PROVIDER not in ("clothsy", "simulated"):
             raise ValueError("PHOTO_PROVIDER must be 'clothsy' or 'simulated'.")
+        if self.PAYSTACK_SECRET_KEY and not self.PAYSTACK_SECRET_KEY.startswith("sk_"):
+            raise ValueError("PAYSTACK_SECRET_KEY must be the secret key (it starts with sk_), not the public one.")
+        if self.ORDER_HOLD_MINUTES < 5:
+            raise ValueError("ORDER_HOLD_MINUTES must be at least 5.")
         return self
 
     @property
@@ -103,6 +127,14 @@ class Settings(BaseSettings):
     @property
     def cors_origins(self) -> List[str]:
         return _list(self.CORS_ORIGINS)
+
+    @property
+    def frontend_url(self) -> str:
+        return self.FRONTEND_URL.strip().rstrip("/")
+
+    @property
+    def paystack_callback_url(self) -> str:
+        return self.PAYSTACK_CALLBACK_URL.strip() or f"{self.frontend_url}/payment/verify"
 
     @property
     def is_production(self) -> bool:

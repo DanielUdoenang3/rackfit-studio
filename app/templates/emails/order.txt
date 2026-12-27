@@ -1,0 +1,25 @@
+{{ heading }}
+
+Order {{ order.order_number }}
+
+Hi {{ name }}, {{ message }}
+
+What you bought
+{% for item in order['items'] %}
+- {{ item.product_name }} ({{ item.colour_label }}, size {{ item.size_label }}) x {{ item.quantity }}: {{ item.line_total | naira }}
+{% endfor %}
+
+Items: {{ order.subtotal | naira }}
+Delivery: {{ order.delivery_fee | naira if order.delivery_fee else "Free" }}
+Total you paid: {{ order.total | naira }}
+
+{{ address_heading }}
+{{ order.delivery_address.name }}
+{{ order.delivery_address.street }}
+{{ order.delivery_address.city }}, {{ order.delivery_address.state }}
+{{ order.delivery_address.phone | phone }}
+
+See your order: {{ order_url }}
+
+RackFit Studio
+{{ shop_url }}

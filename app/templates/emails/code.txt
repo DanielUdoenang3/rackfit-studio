@@ -1,0 +1,18 @@
+{{ heading }}
+
+Hi {{ name }}, this is your code:
+
+{{ code }}
+
+It stops working after {{ minutes }} minutes.
+
+What to do
+{% for step in steps %}
+{{ loop.index }}. {{ step }}
+{% endfor %}
+
+Keep this code to yourself. RackFit will never ask you for it.
+{{ ignore }}
+
+RackFit Studio
+{{ shop_url }}

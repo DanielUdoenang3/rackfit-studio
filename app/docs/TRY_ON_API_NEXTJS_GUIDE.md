@@ -3,6 +3,11 @@
 This guide explains how the shop frontend talks to the RackFit Python API: the product
 catalogue, and photo try-on (a shopper's photo + a garment → an AI picture from Clothsy).
 
+> **Accounts, cart, checkout, orders and the community lookbook** are in
+> [`SHOP_API_NEXTJS_GUIDE.md`](SHOP_API_NEXTJS_GUIDE.md).
+>
+> **Photo try-on now needs a signed-in customer.** Browsing and the avatar stay open to everyone.
+
 > **Changing over from the old TypeScript backend?** Read [Migrating from the old contract](#migrating-from-the-old-typescript-contract) first. Paths, field names and the reply envelope have changed.
 
 ---
@@ -11,17 +16,16 @@ catalogue, and photo try-on (a shopper's photo + a garment → an AI picture fro
 
 | What | Endpoint | Auth |
 |---|---|---|
-| List products | `GET /api/v1/products` | None |
+| List products (optionally by category) | `GET /api/v1/products?category=` | None |
 | One product | `GET /api/v1/products/{id}` | None |
-| Is photo try-on on? How many left? | `GET /api/v1/photo-status` | Cookie (optional) |
-| Start a try-on | `POST /api/v1/try-ons` | Cookie (created here) |
-| Ask how it is going | `GET /api/v1/try-ons/{id}` | Cookie |
-| Load the finished picture | `GET /api/v1/try-ons/{id}/image` | Cookie |
-| Forget everything | `DELETE /api/v1/session-media` | Cookie (optional) |
+| Is photo try-on on? How many left? | `GET /api/v1/photo-status` | Anyone |
+| Start a try-on | `POST /api/v1/try-ons` | Signed in |
+| Ask how it is going | `GET /api/v1/try-ons/{id}` | Signed in |
+| Load the finished picture | `GET /api/v1/try-ons/{id}/image` | Signed in |
+| Remove my try-ons | `DELETE /api/v1/session-media` | Signed in |
 | Uptime check | `GET /api/v1/health` | None |
 
-Everything else on the site (3D rack, avatar, size comparison, fit advice, saved look) stays
-in the browser and does not call this API. Body measurements never leave the device.
+The 3D rack, avatar, size comparison and fit advice run in the browser and do not call this API.
 
 ---
 
@@ -55,7 +59,7 @@ Browser ──/api/v1/...──▶ Next.js (same address) ──rewrite──▶
 **The browser must always call its own address** (`/api/v1/try-ons`, not
 `https://api.example.com/...`). Next.js forwards the request. This matters because:
 
-- The session cookie is `SameSite=Strict` and has no `Domain`. It only travels to the shop's own address.
+- The sign-in cookie has no `Domain`. It only travels to the shop's own address.
 - The site's security policy blocks connections to other addresses.
 - Picture links come back without a domain (`/api/v1/try-ons/123/image`).
 - You need no CORS settings at all.
@@ -67,7 +71,8 @@ Browser ──/api/v1/...──▶ Next.js (same address) ──rewrite──▶
 - **The photo is never stored.** It lives in memory for one request, is redrawn as a fresh
   JPEG (location and hidden data removed), and is sent to Clothsy. Nothing is written to disk,
   a database or a log.
-- **A job belongs to one browser.** Another browser asking for it gets `404`, exactly as if it never existed.
+- **A job belongs to one customer.** Anyone else asking for it gets `404`, exactly as if it never existed.
+- **One photo, many pieces.** Send `previous_try_on_id` instead of the photo to try the next piece on the same photo.
 - **Fair limits.** A failed try (Clothsy refused, or the job failed) is given back. A try the
   shopper cancelled mid-way is not, because Clothsy still charges for it.
 - **Simulated is labelled.** In simulated mode `simulated` is `true` and the picture itself
@@ -113,13 +118,12 @@ Things that will surprise you:
 
 ### 2. Security policy (CSP) and HTTPS
 
-- **`img-src` must allow Cloudinary** if the shop shows `garment_image_url` (garment pictures
+- **`img-src` must allow Cloudinary** if the shop shows a colour's `picture` (seller-added colours
   are stored there): add `https://res.cloudinary.com`. Try-on results need nothing extra, because
   they are served from the shop's own address.
 - **`connect-src 'self'` is enough** for every API call, because the browser only ever calls its own address.
-- **Production must be HTTPS.** The production cookie is `__Host-rackfit` with `Secure`; on plain
-  `http` the browser drops it and every poll answers `401 SESSION_REQUIRED`.
-  `localhost` in development is fine (the dev cookie is `rackfit`, without `Secure`).
+- **Production must be HTTPS.** The production sign-in cookies are `Secure`; on plain `http` the
+  browser drops them and everything answers `401`. `localhost` in development is fine.
 
 ### 3. Base URL in code
 
@@ -212,30 +216,10 @@ export type TryOnJob = {
   expires_at: string;              // 23 hours after created_at
 };
 
-export type PhotoStatus = { mode: 'live' | 'simulated' | 'off'; remaining: number };
+export type PhotoStatus = { mode: 'live' | 'simulated' | 'off'; remaining: number; sign_in_required: boolean };
 
-export type Colourway = {
-  id: string;                      // "lilac"
-  variant_id: string;              // "halo-bomber.lilac": send this to POST /try-ons
-  label: string;                   // "Lilac"
-  hex_code: string | null;         // "#B9A3E3"
-  available: boolean;
-  garment_image_url: string | null;
-  sort_order: number;
-};
-
-export type Product = {
-  id: string;                      // "halo-bomber"
-  name: string;
-  description: string | null;
-  category: string | null;
-  price: number | null;
-  currency: string;                // "NGN"
-  sizes: string[];
-  modes: Array<'rack' | 'avatar' | 'photo'>;
-  photo_try_on: boolean;           // offer the camera for this product?
-  colourways: Colourway[];
-};
+// Products: use the shop's own catalogue contract. The API serves exactly this shape.
+export type { Product } from '@/domain/catalog/schema';
 ```
 
 ### A small fetch helper
@@ -290,20 +274,14 @@ Always show `error.message` to the shopper; use `error.code` for decisions.
 
 ## Session Management
 
-There is **nothing to manage in JavaScript**. The session is an HttpOnly cookie set by the server.
+There is **nothing to manage in JavaScript**. Signing in sets HttpOnly cookies, `fetch` and `<img>`
+send them by themselves, and photo try-on uses the same sign-in as the rest of the shop. See
+[Signing in](SHOP_API_NEXTJS_GUIDE.md#signing-in-nothing-to-store).
 
-| Setting | Value |
-|---|---|
-| Name | `__Host-rackfit` in production, `rackfit` in development |
-| Flags | `HttpOnly`, `SameSite=Strict`, `Path=/`, no `Domain`, `Secure` in production |
-| Lifetime | 24 hours |
-| Contents | A random number + expiry + signature. Says nothing about the person |
-
-- **Browsing sets no cookie.** The first `POST /try-ons` creates it.
-- JavaScript cannot read it (HttpOnly). `fetch` sends it automatically to the same address
-  (`credentials: 'same-origin'` is the default).
-- `DELETE /session-media` deletes it.
-- `401 SESSION_REQUIRED` means the cookie is missing or expired. Tell the shopper to reload and start again.
+- `401 SESSION_REQUIRED` means nobody is signed in, or the access cookie has expired. Call
+  `POST /auth/refresh` once and repeat the request; if that fails too, go to the sign-in page.
+  The `shop()` helper in that guide does this, so use it for try-on calls as well.
+- Before starting a long try-on nothing needs refreshing: polling with `shop()` renews the cookie.
 
 ---
 
@@ -311,27 +289,47 @@ There is **nothing to manage in JavaScript**. The session is an HttpOnly cookie 
 
 ### 1. List products
 
-**Endpoint:** `GET /api/v1/products`, no authentication. Cached on the server for up to
-5 minutes; admin changes show up at once.
+**Endpoint:** `GET /api/v1/products`, no authentication.
+**Filter:** `?category=tops|bottoms|shoes|accessories` (anything else answers `400`).
 
-**HTTP caching.** Product replies (list and single) carry an `ETag` and
-`Cache-Control: public, max-age=60, stale-while-revalidate=300`. Browsers reuse them for a
-minute, then ask again with `If-None-Match`; if nothing changed the API answers
-**`304 Not Modified`** with no body, and the browser uses its copy. `fetch` does this for you
-when called with `cache: 'default'` (the product helpers below do; the try-on helpers keep
-`no-store`).
+Products now live in the backend, where admins manage them. Each product in `data.products` has
+**exactly the shape of the shop's own catalogue contract**, `productSchema` in
+`src/domain/catalog/schema.ts`: same camelCase field names, same enums, same rules. Optional fields
+(`compareSizeIds`, `footLengthMm`, a colour's `picture`, unset garment measurements) are **left
+out**, never sent as `null`, because zod's `.optional()` refuses `null`. `stretch` is `null` when
+the seller has not said, as the schema allows.
 
-In a Server Component you can also use Next.js caching, e.g.
-`fetch(url, { next: { revalidate: 60 } })`. Never cache try-on, photo-status or
-session-media replies: they are personal and always sent with `Cache-Control: no-store`.
+So the shop can keep every component as it is, and swap its static catalogue import for a fetch:
 
 ```typescript
-import type { Product } from './try-on-types';
+// lib/catalog.ts
+import { productSchema, type Product } from '@/domain/catalog/schema';
+import { request } from './api';
 
-export const getProducts = () =>
-  request<{ products: Product[]; total: number }>('/products', { cache: 'default' });
-export const getProduct = (id: string) => request<Product>(`/products/${id}`, { cache: 'default' });
+export type Category = Product['category'];
+
+/** All active products, validated with the shop's own schema. */
+export async function getProducts(category?: Category): Promise<Product[]> {
+  const query = category ? `?category=${category}` : '';
+  const data = await request<{ products: unknown[]; total: number }>(`/products${query}`, { cache: 'default' });
+  return data.products.map((p) => productSchema.parse(p));
+}
+
+export async function getProduct(id: string): Promise<Product> {
+  return productSchema.parse(await request<unknown>(`/products/${id}`, { cache: 'default' }));
+}
+
+/** The id photo try-on expects for a colour: product id, a dot, colour id. */
+export const variantId = (product: Product, colorId: string) => `${product.id}.${colorId}`;
 ```
+
+**HTTP caching.** Product replies carry an `ETag` and
+`Cache-Control: public, max-age=60, stale-while-revalidate=300`. Browsers reuse them for a minute,
+then ask again with `If-None-Match`; if nothing changed the API answers **`304 Not Modified`** with
+no body. `fetch` does this when called with `cache: 'default'`, as above. In a Server Component you
+can use `fetch(url, { next: { revalidate: 60 } })`. On the server, products are cached for up to
+5 minutes and every admin change clears them at once. Never cache try-on, photo-status or
+session-media replies: they are personal and always `Cache-Control: no-store`.
 
 **Response (200)**
 
@@ -345,24 +343,37 @@ export const getProduct = (id: string) => request<Product>(`/products/${id}`, { 
       {
         "id": "halo-bomber",
         "name": "Halo Bomber",
-        "description": "Cropped satin bomber.",
-        "category": "outerwear",
-        "price": 45000.0,
-        "currency": "NGN",
-        "sizes": ["S", "M", "L"],
-        "modes": ["rack", "avatar", "photo"],
-        "photo_try_on": true,
-        "colourways": [
+        "category": "tops",
+        "summary": "Cropped satin bomber with a ribbed hem.",
+        "material": "100% recycled nylon, polyester lining",
+        "stretch": "none",
+        "price": { "amount": 45000.0, "currency": "NGN", "placeholder": true },
+        "hero": true,
+        "fresh": false,
+        "modes": ["rack", "avatar", "photo", "fit"],
+        "colorways": [
+          { "id": "lilac", "label": "Lilac", "hex": "#b9a3e3", "trimHex": "#2b2140", "available": true, "photo": true },
+          { "id": "black", "label": "Black", "hex": "#111111", "trimHex": "#333333", "available": false, "photo": false }
+        ],
+        "sizes": [
           {
-            "id": "lilac",
-            "variant_id": "halo-bomber.lilac",
-            "label": "Lilac",
-            "hex_code": "#B9A3E3",
-            "available": true,
-            "garment_image_url": "https://res.cloudinary.com/<cloud>/image/upload/v1734/rackfit/garments/halo-bomber.lilac.png",
-            "sort_order": 0
+            "id": "m", "label": "M", "system": "alpha", "provenance": "sample-spec", "available": true,
+            "garment": { "chest": 108.0, "waist": 100.0, "length": 62.0, "sleeve": 61.0, "shoulder": 46.0 }
+          },
+          {
+            "id": "xxl", "label": "XXL", "system": "alpha", "provenance": "sample-spec", "available": true,
+            "garment": { "chest": 132.0, "waist": 124.0, "length": 68.0, "sleeve": 64.0, "shoulder": 52.0 }
           }
-        ]
+        ],
+        "defaultSizeId": "m",
+        "compareSizeIds": ["m", "xxl"],
+        "easeBands": {
+          "chest": { "min": 8.0, "max": 14.0, "critical": true },
+          "waist": { "min": 4.0, "max": 20.0, "critical": false }
+        },
+        "asset": { "kind": "top", "finish": "nylon", "version": 1, "coversFootCm": 0, "fittedSizeIds": ["m", "xxl"] },
+        "rights": { "owner": "RackFit Studio", "license": "Original work" },
+        "stock": { "lilac": { "m": 5, "xxl": 0 }, "black": { "m": 0, "xxl": 0 } }
       }
     ],
     "total": 1
@@ -370,23 +381,35 @@ export const getProduct = (id: string) => request<Product>(`/products/${id}`, { 
 }
 ```
 
-**When to show the camera for a colour:** `product.photo_try_on && colourway.available && colourway.garment_image_url`.
-Products without `"photo"` in `modes` (shoes, the beanie) are never offered.
+**`stock`** is how many are left of each colour in each size. `0` is sold out. The site's
+`productSchema` ignores it until it is added there (see [Stock](SHOP_API_NEXTJS_GUIDE.md#stock)).
 
-> The 3D assets for the rack/avatar still come from the frontend build (`npm run assets:bake`).
-> A product added in the admin needs its 3D files before it can appear on the rack.
+> **`src/domain/catalog/feed.ts` must be updated.** It still expects the earlier format
+> (`description`, `price`, `colourways`, size labels). The API now sends full `productSchema`
+> products with real measurements, so parse them directly and drop the merge.
+
+**When to offer photo try-on for a colour:** `product.modes.includes('photo') && colorway.available && colorway.photo`.
+`photo` is `true` exactly when the shop has uploaded a garment picture for that colour, so it is
+always truthful. Shoes and accessories never have the `photo` mode.
+
+**A colour's `picture`** is present only for a colour added by the seller (a Cloudinary URL). The
+shop's own colours still use their rendered stills. If the shop shows `picture`, allow
+`https://res.cloudinary.com` in the CSP's `img-src` (see Setup).
+
+> **3D assets.** The GLB files for the rack and avatar still come from the frontend build. The
+> product's `asset` (kind, finish, `version`, `fittedSizeIds`) tells the renderer which files to
+> load. A product added in the admin appears in the 2D views at once, but needs its 3D files in
+> the frontend build before it can appear on the 3D rack or the avatar.
 
 ### 2. One product
 
 **Endpoint:** `GET /api/v1/products/{id}`, e.g. `/api/v1/products/halo-bomber`.
-Same product shape as above. `404` if it does not exist or is hidden. Cached on the server for up
-to 5 minutes, like the list; admin changes show up at once.
-
----
+`data` is one product in the same shape. `404` if it does not exist or is hidden. Cached and
+ETagged like the list.
 
 ### 3. Photo status
 
-**Endpoint:** `GET /api/v1/photo-status`. **Always `200`**, even with no cookie. Call it when
+**Endpoint:** `GET /api/v1/photo-status`. **Always `200`**, even when signed out. Call it when
 the try-on screen opens.
 
 ```typescript
@@ -401,7 +424,7 @@ export const getPhotoStatus = () => request<PhotoStatus>('/photo-status');
   "status": "success",
   "status_code": 200,
   "message": "Photo try-on status retrieved successfully.",
-  "data": { "mode": "live", "remaining": 6 }
+  "data": { "mode": "live", "remaining": 6, "sign_in_required": false }
 }
 ```
 
@@ -413,6 +436,8 @@ export const getPhotoStatus = () => request<PhotoStatus>('/photo-status');
 
 `remaining` = how many try-ons this visitor may still start today (UTC). At `0`, disable the
 button and show: *"You have used all the photo try-ons for today. The avatar still works."*
+
+`sign_in_required` is `true` when nobody is signed in: show "Sign in to try it on your photo".
 
 ---
 
@@ -449,7 +474,11 @@ export async function preparePhoto(file: File): Promise<Blob> {
 }
 ```
 
-Use `<input type="file" accept="image/jpeg,image/png" capture="user">`. On iPhone, Safari hands
+**Taking a picture with the camera:** `<input type="file" accept="image/jpeg,image/png" capture="user">`
+opens the camera on a phone. Without `capture` it offers the photo library, so give two buttons:
+"Take a photo" and "Choose a photo". A laptop ignores `capture`; for a live camera there, draw a
+`getUserMedia` video frame on a canvas and send it through `preparePhoto` as well.
+ On iPhone, Safari hands
 HEIC photos over as JPEG when `accept` lists only JPEG/PNG; `preparePhoto` covers the rest.
 Some browsers (desktop Chrome/Firefox) cannot decode HEIC at all: the function then throws
 the "could not be read" message, which is the right thing to show.
@@ -461,8 +490,9 @@ the "could not be read" message, which is the right thing to show.
 
 | Field | What it must be | If wrong |
 |---|---|---|
+| `photo` **or** `previous_try_on_id` | Exactly one of the two. `previous_try_on_id` is the `id` of one of the shopper's own try-ons from the last 23 hours | `INVALID_REQUEST`, `NOT_FOUND` |
 | `photo` | JPEG or PNG file, up to 4 MB (4,194,304 bytes), at least 320 px on the short side | `UNSUPPORTED_IMAGE`, `IMAGE_TOO_LARGE`, `IMAGE_TOO_SMALL` |
-| `variant_id` | Product, a dot, colour: `halo-bomber.lilac` | `PRODUCT_UNAVAILABLE` |
+| `variant_id` | Product, a dot, colour: `halo-bomber.lilac`. For a community design, its `variant_id`: `design.<id>` | `PRODUCT_UNAVAILABLE` |
 | `idempotency_key` | 16 to 64 letters, digits, `_` or `-` | `INVALID_REQUEST` |
 | `adult` | The text `true` | `CONSENT_REQUIRED` |
 | `photo_rights` | The text `true` | `CONSENT_REQUIRED` |
@@ -477,9 +507,11 @@ export function newIdempotencyKey() {
   return crypto.randomUUID().replace(/-/g, ''); // 32 hex characters
 }
 
-export function startTryOn(args: { photo: Blob; variantId: string; idempotencyKey: string }) {
+/** Send a photo the first time. After that, send the last job's id to dress the same photo again. */
+export function startTryOn(args: { photo: Blob | { previousTryOnId: string }; variantId: string; idempotencyKey: string }) {
   const form = new FormData();
-  form.append('photo', args.photo, 'photo.jpg');
+  if (args.photo instanceof Blob) form.append('photo', args.photo, 'photo.jpg');
+  else form.append('previous_try_on_id', args.photo.previousTryOnId);
   form.append('variant_id', args.variantId);
   form.append('idempotency_key', args.idempotencyKey);
   form.append('adult', 'true');
@@ -489,6 +521,12 @@ export function startTryOn(args: { photo: Blob; variantId: string; idempotencyKe
   return request<TryOnJob>('/try-ons', { method: 'POST', body: form });
 }
 ```
+
+**Trying many clothes on one photo.** Keep the `id` of the last job that worked. When the shopper picks
+another piece, call `startTryOn({ photo: { previousTryOnId: id }, ... })` with a new key: no upload,
+and no choosing the photo again. We never keep the photo; Clothsy holds it for 24 hours. If it is
+gone the reply is `INVALID_REQUEST` ("Choose your photo again."), so ask for it again. Each piece
+still counts as one try.
 
 **Make one key per attempt, and reuse it for retries of that attempt.** Create the key when
 the shopper presses "Try it on", keep it while you retry after a network error, and make a
@@ -617,10 +655,10 @@ If the `<img>` fails to load, call `getTryOn(id)` again to see why.
 
 ---
 
-### 7. Forget everything from this session
+### 7. Remove my try-ons
 
-**Endpoint:** `DELETE /api/v1/session-media`. **Success:** `200`. Deletes every try-on of this
-browser and deletes the cookie.
+**Endpoint:** `DELETE /api/v1/session-media`. **Success:** `200`. Deletes every try-on of the
+signed-in customer. They stay signed in.
 
 ```typescript
 export const clearSessionMedia = () =>
@@ -633,12 +671,12 @@ export const clearSessionMedia = () =>
 {
   "status": "success",
   "status_code": 200,
-  "message": "Session media cleared.",
+  "message": "Your try-ons were removed.",
   "data": { "cleared": 2 }
 }
 ```
 
-With no session: `{"cleared": 0}`. After clearing, any open job link answers `401`/`404`;
+With none: `{"cleared": 0}`. After clearing, any open job link answers `404`;
 remove the picture from the screen straight away.
 
 > Clearing does **not** give back a try that was still running (Clothsy still charges for it).
@@ -731,9 +769,9 @@ export function useTryOn() {
 ## Scenarios
 
 ### Scenario 1: The happy path
-1. Screen opens → `GET /photo-status` → `{"mode": "live", "remaining": 6}` → show the camera.
+1. Screen opens → `GET /photo-status` → `{"mode": "live", "remaining": 6, "sign_in_required": false}` → show the camera.
 2. Shopper takes a photo, ticks both boxes, presses **Try it on** → key `a1b2...` created.
-3. `POST /try-ons` → `202`, `status: "pending"`. The `Set-Cookie` header creates the session.
+3. `POST /try-ons` → `202`, `status: "pending"`.
 4. Poll every 2.5 s. ~30–45 s later → `status: "ready"`, `image_url` set.
 5. Show `<img src={image_url}>`. `GET /photo-status` now says `remaining: 5`.
 
@@ -776,11 +814,10 @@ Remove the picture from the screen and reset the hook. A job that was still runn
 counting against today's limit.
 
 ### Scenario 9: Coming back the next day
-The cookie lasts 24 hours and a job 23 hours. An old job answers `status: "expired"` (or the
-cookie is gone → `401 SESSION_REQUIRED`). Do not show old pictures; offer to run it again.
+A job lasts 23 hours. An old one answers `status: "expired"`, and after clean-up `404`. Do not show old pictures; offer to run it again.
 
 ### Scenario 10: No Clothsy key on this deployment
-`GET /photo-status` → `{"mode": "off", "remaining": 0}`. Hide the camera, show "Compare sizes
+`GET /photo-status` → `{"mode": "off", "remaining": 0, ...}`. Hide the camera, show "Compare sizes
 on the avatar". If something still posts, it gets `503 PROVIDER_NOT_CONFIGURED`.
 
 ### Scenario 11: Credits ran out
@@ -808,7 +845,7 @@ Show `message` exactly as sent. The ones marked **Retry** should show a "Try aga
 | `PHOTO_REJECTED` | 422 | No | The photo was not accepted. Use a clear, well-lit photo of one adult facing the camera. |
 | `GARMENT_REJECTED` | 422 | No | This garment image was not accepted. Try another piece. |
 | `PRODUCT_UNAVAILABLE` | 422 | No | Photo try-on is not offered for this piece. |
-| `SESSION_REQUIRED` | 401 | No | Your session ended. Reload the page to start again. |
+| `SESSION_REQUIRED` | 401 | No | Sign in to try pieces on your photo. |
 | `FORBIDDEN` | 403 | No | That request came from somewhere else and was blocked. |
 | `NOT_FOUND` | 404 | No | That try-on is no longer here. |
 | `RATE_LIMITED` | 429 | **Yes** | Too many try-ons at once. Wait a moment and try again. |
@@ -857,9 +894,10 @@ our other APIs. `src/domain/try-on/contract.ts` and the fetch code need these up
 | Form fields `variantId`, `idempotencyKey`, `photoRights`, `consentVersion` | `variant_id`, `idempotency_key`, `photo_rights`, `consent_version` |
 | Job fields `variantId`, `imageUrl`, `createdAt`, `expiresAt` | `variant_id`, `image_url`, `created_at`, `expires_at` |
 | `{"cleared": 2}` | `data: {"cleared": 2}` |
-| `{"mode": "live", "remaining": 6}` | `data: {"mode": "live", "remaining": 6}` |
+| `{"mode": "live", "remaining": 6}` | `data: {"mode": "live", "remaining": 6, "sign_in_required": false}` |
+| Anyone can start a try-on | Only a signed-in customer. The `rackfit` session cookie is gone |
 | `{"ok": true, "photoTryOn": "live"}` | `data: {"ok": true, "photo_try_on": "live", "cache": "redis"}` |
-| Products built into the site (`src/content`) | Also available from `GET /api/v1/products` (managed in the admin dashboard) |
+| Products built into the site (`src/content`) | `GET /api/v1/products`, managed by admins. Same `productSchema` shape: parse with it and keep every component unchanged |
 
 Note the two `status` fields: the envelope's `status` is `"success"`/`"failure"`; the job's
 `data.status` is `pending`/`ready`/`failed`/`expired`.
@@ -882,4 +920,5 @@ $env:RACKFIT_API_ORIGIN = "http://127.0.0.1:8000"
 npm run test:e2e
 ```
 
-`ENVIRONMENT=production` matters because one test checks the cookie's name (`__Host-rackfit`) and flags.
+The old test that checks the anonymous cookie (`__Host-rackfit`) no longer applies: remove it, and
+sign the test browser in first.
