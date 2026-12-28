@@ -246,6 +246,8 @@ All routes are under `/api/v1`. Every JSON reply uses the same envelope:
 | `POST` `DELETE` | `/admin/products/{id}/colourways/{colourway}/picture` | Upload / remove a colour picture (shop display) |
 | `GET` `PATCH` | `/admin/settings` | Delivery fee, design approval, what is connected |
 | `GET` `PUT` `POST` | `/admin/products/{id}/stock` (+ `/adjust`) · `/admin/stock/low` | Stock |
+| `GET` | `/brands/{id}` | A brand and its size charts |
+| `GET` `POST` `PATCH` `PUT` `DELETE` | `/admin/brands` (+ `/{id}`, `/{id}/sizes`) | Brands and size charts |
 | `GET` `PATCH` | `/admin/orders` · `/admin/orders/{id}` | Orders and their status |
 | `POST` | `/admin/orders/{id}/refund` | Record a refund made by hand |
 | `GET` | `/admin/customers` | Customers |
@@ -417,6 +419,7 @@ app/
 │   ├── try_on.py               The life of a try-on (the ten rules live here)
 │   ├── quota.py                Daily and per-minute limits
 │   ├── photo.py                Photo and garment picture cleaning
+│   ├── brand.py                Brands and size charts
 │   ├── product.py              Public catalogue (catalogue-contract shape) + variant lookup
 │   ├── customer/               Accounts, cookies, profile, saved pieces, cart
 │   ├── orders.py               The life of an order: checkout, settling payments
@@ -428,7 +431,7 @@ app/
 │   ├── providers/              Clothsy client, simulated provider
 │   └── admin/                  Admin auth, products, orders, try-on statistics
 ├── models/                     SQLAlchemy models
-├── schema/                     Pydantic schemas (product.py mirrors the frontend's catalogue contract)
+├── schema/                     Pydantic schemas (product.py mirrors the frontend's catalogue contract, replies.py describes answers)
 ├── utils/                      Settings, database, cache, failures, Cloudinary, tokens, middleware
 ├── templates/emails/           Email templates (Jinja2)
 ├── scripts/                    create_admin.py, import_catalogue.py, open_shop.py, check_shop.py, populate_db.py

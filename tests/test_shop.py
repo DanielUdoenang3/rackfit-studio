@@ -157,6 +157,7 @@ async def test_admin_sets_and_adjusts_stock_and_the_shop_shows_it(client, cache,
 
     assert (await client.get("/api/v1/products/halo-bomber")).json()["data"]["stock"]["lilac"]["m"] == 3  # Not the cached copy
     low = (await client.get("/api/v1/admin/stock/low?at_most=2", headers=headers)).json()["data"]["items"]
+    assert set(low[0]) == {"product_id", "product_name", "colour_id", "colour_label", "size_id", "size_label", "quantity"}
     assert low[0]["quantity"] == 0 and {i["quantity"] for i in low} == {0, 2}
 
 

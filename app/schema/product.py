@@ -7,7 +7,7 @@ Keep this file in step with schema.ts. Every rule from its superRefine is enforc
 """
 import re
 from decimal import Decimal
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
@@ -33,6 +33,11 @@ AssetKind = Literal["top", "trousers", "skirt", "shoe", "headwear", "eyewear", "
 Provenance = Literal["measured", "sample-spec", "estimated"]
 SizeSystem = Literal["alpha", "EU", "one-size"]
 Stretch = Literal["none", "low", "high"]
+ToeShape = Literal["round", "almond", "square", "pointed"]
+GarmentPoint = Literal[
+    "shoulder", "chest", "waist", "hip", "thigh", "inseam", "length", "sleeve", "bicep", "cuff", "hem", "rise",
+]
+Slip = Annotated[float, Field(gt=0, le=10)]  # Centimetres, more or less
 FitPoint = Literal["shoulder", "chest", "waist", "hip", "thigh", "inseam"]
 
 assert set(CATEGORIES) == set(Category.__args__) and set(MODES) == set(Mode.__args__)
@@ -84,10 +89,18 @@ class SizeSpec(CamelModel):
     system: SizeSystem
     garment: GarmentMeasurements = Field(default_factory=GarmentMeasurements)
     foot_length_mm: Optional[float] = Field(None, ge=150, le=350)  # Footwear only
+    foot_width_mm: Optional[float] = Field(None, ge=60, le=140)    # Shoes only: the foot this size is cut for
     provenance: Provenance
     available: bool = True
 
     _id = field_validator("id")(classmethod(lambda cls, v: _slug(v)))
+
+
+class StretchPercent(CamelModel):
+    """How far the cloth gives, on top of none, low or high."""
+
+    across: float = Field(..., ge=0, le=200)                 # Around the body
+    along: Optional[float] = Field(None, ge=0, le=200)       # Up and down
 
 
 class EaseBand(CamelModel):
@@ -166,6 +179,11 @@ class ProductFields(CamelModel):
     summary: str = Field(..., min_length=1)
     material: str = Field(..., min_length=1, max_length=200)
     stretch: Optional[Stretch] = None
+    # Finer sizing: empty means nobody has said
+    tolerance: Optional[Dict[GarmentPoint, Slip]] = None
+    stretch_percent: Optional[StretchPercent] = None
+    toe_shape: Optional[ToeShape] = None
+    brand_id: Optional[str] = Field(None, max_length=64)
     price: Price
     hero: bool = False
     fresh: bool = False
@@ -207,6 +225,12 @@ class ProductFields(CamelModel):
             problems.append("a product that offers fit guidance needs at least one critical ease band")
         if "photo" in self.modes and self.category in ("shoes", "accessories"):
             problems.append("the photo provider documents garments only")
+        if self.stretch_percent and self.stretch is None:
+            problems.append("stretchPercent also needs stretch: none, low or high")
+        if self.category != "shoes" and self.toe_shape:
+            problems.append("only shoes have a toeShape")
+        if self.category != "shoes" and any(s.foot_width_mm is not None for s in self.sizes):
+            problems.append("only shoes have a footWidthMm")
         if self.id == RESERVED_ID:
             problems.append(f"'{RESERVED_ID}' is reserved for shoppers' designs")
         if problems:
@@ -234,6 +258,10 @@ class ProductUpdate(CamelModel):
     summary: Optional[str] = None
     material: Optional[str] = None
     stretch: Optional[Stretch] = None
+    tolerance: Optional[Dict[GarmentPoint, Slip]] = None
+    stretch_percent: Optional[StretchPercent] = None
+    toe_shape: Optional[ToeShape] = None
+    brand_id: Optional[str] = Field(None, max_length=64)
     price: Optional[Price] = None
     hero: Optional[bool] = None
     fresh: Optional[bool] = None

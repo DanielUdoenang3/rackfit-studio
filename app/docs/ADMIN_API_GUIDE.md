@@ -308,10 +308,14 @@ Request bodies and replies use the catalogue shape. Admin replies add a few back
 | `category` | `tops`, `bottoms`, `shoes`, `accessories` |
 | `summary`, `material` | Required text |
 | `stretch` | `none`, `low`, `high`, or `null` when the seller has not said (the UI must not guess) |
+| `tolerance` | Optional. How far a finished piece may differ, in cm, at each point: `{ "chest": 1.5 }`. Any `garment` point, > 0 and ≤ 10 |
+| `stretchPercent` | Optional. `{ "across": 4, "along": 0 }`, each 0–200, `along` optional. Needs `stretch` as well |
+| `toeShape` | Optional, shoes only: `round`, `almond`, `square`, `pointed` |
+| `brandId` | Optional. **Send** `brandId`; replies have `brand: { id, name }`. An unknown brand answers `422` |
 | `price` | `amount` ≥ 0 (2 decimals), `currency` 3 letters, `placeholder` true for a sample price |
 | `hero`, `fresh` | Featured / shown as new |
 | `modes` | Any of `rack`, `avatar`, `photo`, `fit`. `photo` is refused for shoes and accessories. `fit` needs at least one critical ease band |
-| `sizes` | At least one. Each: `id` (unique), `label`, `system` (`alpha`, `EU`, `one-size`), `garment` measurements, optional `footLengthMm` (150–350, footwear), `provenance` (`measured`, `sample-spec`, `estimated`), `available` |
+| `sizes` | At least one. Each: `id` (unique), `label`, `system` (`alpha`, `EU`, `one-size`), `garment` measurements, optional `footLengthMm` (150–350, footwear) and `footWidthMm` (60–140, shoes only), `provenance` (`measured`, `sample-spec`, `estimated`), `available` |
 | `garment` | Finished garment measurements in cm, all optional: `shoulder`, `chest`, `waist`, `hip`, `thigh`, `inseam`, `length`, `sleeve` (0 = sleeveless, ≤ 120), `bicep`, `cuff`, `hem`, `rise`. Each > 0 and ≤ 320. Circumferences are the full way around |
 | `defaultSizeId` | Must be one of the sizes |
 | `compareSizeIds` | Optional pair of sizes for the opening A/B comparison |
@@ -322,6 +326,10 @@ Request bodies and replies use the catalogue shape. Admin replies add a few back
 | colour `photo` | **Read-only.** `true` exactly when the colour has a garment picture |
 | colour `picture` | **Read-only.** Present when a colour picture is uploaded |
 | `isActive`, `sortOrder` | **admin.** Hidden products are not served to the shop |
+
+**Finer sizing** (`tolerance`, `stretchPercent`, `toeShape`, `brand`, `footWidthMm`): empty means nobody has
+said, and the field is **left out** of replies, never `null`. Send `null` to clear one. `PATCH` replaces
+`sizes` whole, so send back every `footWidthMm`, or it is gone.
 
 Unknown fields are refused, so a typo never silently does nothing.
 
@@ -408,7 +416,7 @@ the import are removed. The shop's own catalogue entries can be sent as they are
 **A real price is never replaced by a sample one.** If a piece already has a real price
 (`placeholder: false`) and the import sends a sample (`placeholder: true`), the real price stays and
 the id is listed in `prices_kept`. Everything else on the piece is updated. Stock is not touched for
-colours that stay.
+colours that stay. `tolerance`, `stretchPercent`, `toeShape` and `brandId` that are not sent are kept too.
 
 On the server, the same import can load garment pictures from a folder in one step:
 
@@ -680,6 +688,11 @@ Use this when a delivery arrives: it is safe while people are buying, because it
 
 `GET /admin/stock/low?at_most=5`: every colour and size with that many or fewer, lowest first.
 
+```json
+{ "items": [ { "product_id": "halo-bomber", "product_name": "Halo Bomber", "colour_id": "lilac",
+               "colour_label": "Lilac", "size_id": "m", "size_label": "M", "quantity": 2 } ], "total": 1 }
+```
+
 ---
 
 ## Orders
@@ -699,6 +712,13 @@ itself and its stock returns.
 `search` matches the order number, customer name or email. `data.counts` has the number in each
 status, for tabs. Each order has everything the customer sees, plus `customer`, `payments`,
 `admin_note`, `attention` and **`next_statuses`**: show a button for each.
+
+```json
+"customer": { "id": "0193...", "name": "Ada Obi", "email": "ada@example.com", "phone": null },
+"payments": [ { "reference": "RF-261227-ABC123-4c1f", "status": "success", "amount": 107500.0, "currency": "NGN",
+                "channel": "card", "created_at": "...", "paid_at": "..." } ],
+"admin_note": null, "refund_note": null, "attention": null, "next_statuses": ["shipped", "cancelled"]
+```
 
 ### 27. Move it along
 
@@ -734,6 +754,12 @@ the full total. This moves no money.
 
 `GET /admin/customers?search=ada`: details, `paid_orders` and `total_spent`. Saved measurements are private and never shown.
 
+```json
+{ "customers": [ { "id": "0193...", "name": "Ada Obi", "email": "ada@example.com", "phone": null,
+                   "paid_orders": 3, "total_spent": 142000.0, "created_at": "..." } ],
+  "pagination": { "page": 1, "page_size": 20, "total": 1, "total_pages": 1 } }
+```
+
 ---
 
 ## Community designs
@@ -743,11 +769,41 @@ the full total. This moves no money.
 `GET /admin/designs?reported=true` is the list to check. Also `status=pending|published|hidden`. Each has
 its designer, `reports` (reason and note) and `open_reports`. Drafts are private and never listed.
 
+```json
+"status": "published", "hidden_reason": null,
+"designer": { "id": "0193...", "name": "Ada Obi", "email": "ada@example.com" },
+"reports": [ { "reason": "copied", "note": "This is my drawing.", "resolved": false, "created_at": "..." } ],
+"open_reports": 1
+```
+
 ### 31. Publish or hide
 
 `POST /admin/designs/{id}/review` with `{ "action": "publish" }` or
 `{ "action": "hide", "reason": "Uses a brand's logo" }`. The designer sees the reason and cannot publish
 it again. Either choice settles its open reports.
+
+---
+
+## Brands and size charts
+
+A chart says which **body** a brand makes a size for. It is not `garment`, which says how large the piece is.
+
+| Request | What it does |
+|---|---|
+| `GET /admin/brands` | Every brand with its charts, and `products`: how many pieces carry it |
+| `POST /admin/brands` | `{ "id": "rackfit", "name": "RackFit" }`. `409 BRAND_EXISTS` when the id is taken |
+| `PATCH /admin/brands/{id}` | `{ "name": "..." }`. The id never changes |
+| `PUT /admin/brands/{id}/sizes` | Replaces the whole chart of one category and cut. An empty `sizes` list removes it |
+| `DELETE /admin/brands/{id}` | `409 BRAND_IN_USE` while a product still has it |
+
+```json
+{ "category": "shoes", "cut": "unisex", "sizes": [ { "label": "42", "footLengthMm": 268, "footWidthMm": 101 } ] }
+{ "category": "tops", "cut": "woman", "sizes": [ { "label": "S", "body": { "chest": { "min": 82, "max": 88 } } } ] }
+```
+
+- `cut`: `woman`, `man` or `unisex`. Send sizes **small to large**; that order is kept.
+- `body`: `chest`, `waist`, `hip`, `shoulder`, `inseam`, in cm, with `min` below `max`. Foot numbers are for shoes only.
+- Every reply is `{ "brand": { "id", "name", "charts": [...] } }`. Shoppers read it at `GET /brands/{id}`.
 
 ---
 

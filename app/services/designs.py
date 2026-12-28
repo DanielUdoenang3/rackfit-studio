@@ -400,7 +400,7 @@ def count_try_on(db: Session, design_id: str) -> None:
 def _admin(design: Design, reports: list) -> dict:
     return {
         **_mine(design),
-        "customer": {"id": design.customer.id, "name": design.customer.name, "email": design.customer.email},
+        "designer": {"id": design.customer.id, "name": design.customer.name, "email": design.customer.email},
         "reports": [{"reason": r.reason, "note": r.note, "resolved": r.resolved_at is not None, "created_at": utc(r.created_at)} for r in reports],
         "open_reports": sum(1 for r in reports if r.resolved_at is None),
     }

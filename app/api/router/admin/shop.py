@@ -10,6 +10,9 @@ from app.api.controller.admin.shop import (
     list_designs_controller, list_orders_controller, low_stock_controller, record_refund_controller, review_design_controller,
     set_stock_controller, update_order_controller, update_settings_controller,
 )
+from app.schema.replies import (
+    AdminDesignReply, AdminDesignsReply, AdminOrderReply, AdminOrdersReply, CustomersReply, LowStockReply,
+)
 
 admin_shop_router = APIRouter()
 
@@ -32,7 +35,8 @@ admin_shop_router.add_api_route(
 )
 
 admin_shop_router.add_api_route(
-    "/stock/low", endpoint=low_stock_controller, methods=["GET"], tags=STOCK,
+    "/stock/low", endpoint=low_stock_controller, methods=["GET"],
+    response_model=LowStockReply, response_model_exclude_unset=True, tags=STOCK,
     summary="Running low", description="Every colour and size with `at_most` or fewer left, lowest first.",
 )
 admin_shop_router.add_api_route(
@@ -49,12 +53,15 @@ admin_shop_router.add_api_route(
 )
 
 admin_shop_router.add_api_route(
-    "/orders", endpoint=list_orders_controller, methods=["GET"], tags=ORDERS,
+    "/orders", endpoint=list_orders_controller, methods=["GET"],
+    response_model=AdminOrdersReply, response_model_exclude_unset=True, tags=ORDERS,
     summary="All orders", description="Filter with `status`, `search` and `needs_attention`. `counts` has the total for each status.",
 )
-admin_shop_router.add_api_route("/orders/{order_id}", endpoint=get_order_controller, methods=["GET"], tags=ORDERS, summary="One order")
+admin_shop_router.add_api_route("/orders/{order_id}", endpoint=get_order_controller, methods=["GET"],
+    response_model=AdminOrderReply, response_model_exclude_unset=True, tags=ORDERS, summary="One order")
 admin_shop_router.add_api_route(
-    "/orders/{order_id}", endpoint=update_order_controller, methods=["PATCH"], tags=ORDERS,
+    "/orders/{order_id}", endpoint=update_order_controller, methods=["PATCH"],
+    response_model=AdminOrderReply, response_model_exclude_unset=True, tags=ORDERS,
     summary="Move an order along",
     description="""
 `status`: `paid` to `shipped` to `delivered`, or `cancelled`. Only Paystack can mark an order `paid`.
@@ -64,19 +71,23 @@ Cancelling puts the pieces back in stock unless the order was already shipped; `
 """,
 )
 admin_shop_router.add_api_route(
-    "/orders/{order_id}/refund", endpoint=record_refund_controller, methods=["POST"], tags=ORDERS,
+    "/orders/{order_id}/refund", endpoint=record_refund_controller, methods=["POST"],
+    response_model=AdminOrderReply, response_model_exclude_unset=True, tags=ORDERS,
     summary="Record a refund", description="Writes down a refund you already made in the Paystack dashboard. It moves no money.",
 )
 
 admin_shop_router.add_api_route(
-    "/customers", endpoint=list_customers_controller, methods=["GET"], tags=CUSTOMERS, summary="Customers",
+    "/customers", endpoint=list_customers_controller, methods=["GET"],
+    response_model=CustomersReply, response_model_exclude_unset=True, tags=CUSTOMERS, summary="Customers",
 )
 
 admin_shop_router.add_api_route(
-    "/designs", endpoint=list_designs_controller, methods=["GET"], tags=DESIGNS,
+    "/designs", endpoint=list_designs_controller, methods=["GET"],
+    response_model=AdminDesignsReply, response_model_exclude_unset=True, tags=DESIGNS,
     summary="Community designs", description="Everything except drafts, with its reports. `reported=true` is the list to check.",
 )
 admin_shop_router.add_api_route(
-    "/designs/{design_id}/review", endpoint=review_design_controller, methods=["POST"], tags=DESIGNS,
+    "/designs/{design_id}/review", endpoint=review_design_controller, methods=["POST"],
+    response_model=AdminDesignReply, response_model_exclude_unset=True, tags=DESIGNS,
     summary="Publish or hide a design", description="**Body:** `action` (`publish` or `hide`) and a `reason` the designer sees.",
 )

@@ -10,6 +10,7 @@ from app.api.controller.customer.profile import (
     list_saved_controller, remove_saved_controller, save_measurements_controller, save_piece_controller,
     sync_saved_controller, update_profile_controller,
 )
+from app.schema.replies import MeasurementsReply
 
 customer_profile_router = APIRouter(prefix="/me", tags=["Customer Profile"])
 
@@ -27,17 +28,20 @@ customer_profile_router.add_api_route(
 
 customer_profile_router.add_api_route(
     "/measurements", endpoint=get_measurements_controller, methods=["GET"],
+    response_model=MeasurementsReply, response_model_exclude_unset=True,
     summary="My saved measurements", description="`data.measurements` is `null` when nothing is saved.",
 )
 customer_profile_router.add_api_route(
     "/measurements", endpoint=save_measurements_controller, methods=["PUT"],
+    response_model=MeasurementsReply, response_model_exclude_unset=True,
     summary="Save my measurements",
     description="""
 Saves the whole set, replacing the last one. Lengths are always **centimetres**, whatever `unit` says.
 
 - `preset`: `man` or `woman`. `volume`: the body volume slider, 0 to 100 (optional).
 - `chest`, `waist`, `hip`, `shoulder`.
-- `measured`: which of those four were typed from a tape measure. Only these count as the shopper's own.
+- `height`, `inseam` (cm), `foot_length`, `foot_width` (**mm**): optional. One that is not sent keeps its saved value; `null` clears it.
+- `measured`: which of these were typed from a tape measure. Only these count as the shopper's own.
 - `unit`: `cm` or `in`, for display. `skin_tone`: `tone-1` to `tone-6`.
 """,
 )

@@ -23,15 +23,15 @@ MISSING_CACHE_SECONDS = 60               # "Not found" answers
 
 
 def _list_cache_key(category: Optional[str]) -> str:
-    return f"catalogue:list:v4:{category or 'all'}"
+    return f"catalogue:list:v5:{category or 'all'}"
 
 
 def _product_cache_key(slug: str) -> str:
-    return f"catalogue:product:v4:{slug}"
+    return f"catalogue:product:v5:{slug}"
 
 
 def _variants_cache_key(slug: str) -> str:
-    return f"catalogue:variants:v4:{slug}"
+    return f"catalogue:variants:v5:{slug}"
 
 
 # ─── Serialising ────────────────────────────────────────────────────────────────
@@ -73,8 +73,9 @@ def _size(spec: dict) -> dict:
         "provenance": spec["provenance"],
         "available": spec.get("available", True),
     }
-    if spec.get("footLengthMm") is not None:
-        out["footLengthMm"] = spec["footLengthMm"]
+    for name in ("footLengthMm", "footWidthMm"):
+        if spec.get(name) is not None:
+            out[name] = spec[name]
     return out
 
 
@@ -86,6 +87,16 @@ def stock_map(product: Product) -> dict:
         left = {item.size_id: item.quantity for item in colourway.stock_items}
         stock[colourway.slug] = {size_id: left.get(size_id, 0) for size_id in size_ids}
     return stock
+
+
+def _finer_sizing(product: Product) -> dict:
+    """What is empty is left out: the shop then says that nobody has told it."""
+    return {name: value for name, value in {
+        "tolerance": product.tolerance,
+        "stretchPercent": _drop_none(product.stretch_percent or {}),
+        "toeShape": product.toe_shape,
+        "brand": product.brand and {"id": product.brand.id, "name": product.brand.name},
+    }.items() if value}
 
 
 def serialize_product(product: Product, admin: bool = False) -> dict:
@@ -120,6 +131,7 @@ def serialize_product(product: Product, admin: bool = False) -> dict:
         # Not part of the frontend's productSchema yet, which ignores keys it does not know.
         "stock": stock_map(product),
     }
+    data.update(_finer_sizing(product))
     if product.compare_size_ids:
         data["compareSizeIds"] = list(product.compare_size_ids)
     if admin:

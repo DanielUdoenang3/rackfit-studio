@@ -47,12 +47,17 @@ async def update_profile(data: UpdateCustomer, db: Session, customer: Customer):
 
 # ─── Saved measurements ─────────────────────────────────────────────────────────
 
+# Newer than the website's first version, which does not send them and must not wipe them.
+OPTIONAL_POINTS = ("height", "inseam", "foot_length", "foot_width")
+
+
 def _serialize_body(body: BodyProfile) -> dict:
     return {
         "preset": body.preset,
         "volume": float(body.volume) if body.volume is not None else None,
         "chest": float(body.chest), "waist": float(body.waist),
         "hip": float(body.hip), "shoulder": float(body.shoulder),
+        **{point: float(getattr(body, point)) if getattr(body, point) is not None else None for point in OPTIONAL_POINTS},
         "measured": list(body.measured or []),
         "unit": body.unit,
         "skin_tone": body.skin_tone,
@@ -70,7 +75,19 @@ async def get_measurements(db: Session, customer: Customer):
 
 
 async def save_measurements(data: BodyProfileInput, db: Session, customer: Customer):
+    """Replaces the whole set, except the newer points that the page did not send: those stay as they are."""
     values = data.model_dump()
+    # One save at a time for each customer, so two of them cannot mix.
+    db.execute(select(Customer.id).where(Customer.id == customer.id).with_for_update())
+    old = db.execute(
+        select(BodyProfile).where(BodyProfile.customer_id == customer.id).execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    for point in OPTIONAL_POINTS:
+        if point not in data.model_fields_set:
+            values[point] = getattr(old, point) if old else None
+            if old and point in (old.measured or []) and point not in values["measured"]:
+                values["measured"].append(point)
+    values["measured"] = [point for point in values["measured"] if values[point] is not None]
     body = db.execute(
         insert(BodyProfile).values(customer_id=customer.id, **values)
         .on_conflict_do_update(index_elements=[BodyProfile.customer_id], set_={**values, "updated_at": datetime.now(timezone.utc)})

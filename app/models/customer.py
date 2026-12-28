@@ -63,7 +63,12 @@ class BodyProfile(BaseModel):
     waist = Column(Numeric(5, 1), nullable=False)
     hip = Column(Numeric(5, 1), nullable=False)
     shoulder = Column(Numeric(5, 1), nullable=False)
-    # Which of the four were typed from a tape measure. Only these may be called "your" size.
+    # Null means not given. Older pages do not send these, and saving there leaves them alone.
+    height = Column(Numeric(5, 1), nullable=True)               # cm
+    inseam = Column(Numeric(5, 1), nullable=True)               # cm
+    foot_length = Column(Numeric(5, 1), nullable=True)          # mm
+    foot_width = Column(Numeric(5, 1), nullable=True)           # mm
+    # Which of these were typed from a tape measure. Only these may be called "your" size.
     measured = Column(JSONB, nullable=False, default=list)
     unit = Column(String(2), nullable=False, default="cm")
     skin_tone = Column(String(8), nullable=False, default="tone-3")

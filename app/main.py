@@ -11,10 +11,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartParser
 
 from app.api.router.admin.auth import admin_auth_router
+from app.api.router.admin.brand import admin_brand_router
 from app.api.router.admin.clothsy import admin_clothsy_router
 from app.api.router.admin.product import admin_product_router
 from app.api.router.admin.try_on import admin_try_on_router
 from app.api.router.admin.shop import admin_shop_router
+from app.api.router.brand import brand_router
 from app.api.router.customer.auth import customer_auth_router
 from app.api.router.customer.profile import customer_profile_router
 from app.api.router.customer.shopping import cart_router, order_router, payment_router
@@ -141,6 +143,7 @@ app.include_router(try_on_router, prefix="/api/v1")
 app.include_router(session_media_router, prefix="/api/v1")
 app.include_router(status_router, prefix="/api/v1")
 app.include_router(product_router, prefix="/api/v1")
+app.include_router(brand_router, prefix="/api/v1")
 app.include_router(customer_auth_router, prefix="/api/v1")
 app.include_router(customer_profile_router, prefix="/api/v1")
 app.include_router(cart_router, prefix="/api/v1")
@@ -150,6 +153,7 @@ app.include_router(design_router, prefix="/api/v1")
 app.include_router(lookbook_router, prefix="/api/v1")
 app.include_router(admin_auth_router, prefix="/api/v1/admin")
 app.include_router(admin_product_router, prefix="/api/v1/admin")
+app.include_router(admin_brand_router, prefix="/api/v1/admin")
 app.include_router(admin_try_on_router, prefix="/api/v1/admin")
 app.include_router(admin_clothsy_router, prefix="/api/v1/admin")
 app.include_router(admin_shop_router, prefix="/api/v1/admin")

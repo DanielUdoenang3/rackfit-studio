@@ -131,11 +131,11 @@ class UpdateCustomer(Input):
         return v
 
 
-Morph = Literal["chest", "waist", "hip", "shoulder"]
+BodyPoint = Literal["chest", "waist", "hip", "shoulder", "height", "inseam", "foot_length", "foot_width"]
 
 
 class BodyProfileInput(Input):
-    """The frontend's AvatarProfile. Always centimetres, whatever `unit` shows."""
+    """The frontend's AvatarProfile. Always centimetres (feet: millimetres), whatever `unit` shows."""
 
     preset: Literal["man", "woman"]
     volume: Optional[float] = Field(None, ge=0, le=100)
@@ -143,7 +143,11 @@ class BodyProfileInput(Input):
     waist: float = Field(..., ge=40, le=200)
     hip: float = Field(..., ge=50, le=200)
     shoulder: float = Field(..., ge=25, le=80)
-    measured: List[Morph] = Field(default_factory=list, description="Which were typed from a tape measure")
+    height: Optional[float] = Field(None, ge=100, le=230, description="cm")
+    inseam: Optional[float] = Field(None, ge=40, le=120, description="cm")
+    foot_length: Optional[float] = Field(None, ge=150, le=350, description="mm")
+    foot_width: Optional[float] = Field(None, ge=60, le=140, description="mm")
+    measured: List[BodyPoint] = Field(default_factory=list, description="Which were typed from a tape measure")
     unit: Literal["cm", "in"] = "cm"
     skin_tone: Literal["tone-1", "tone-2", "tone-3", "tone-4", "tone-5", "tone-6"] = "tone-3"
 

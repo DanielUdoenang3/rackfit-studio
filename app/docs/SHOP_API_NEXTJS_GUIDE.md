@@ -39,6 +39,7 @@ All under `/api/v1`. **Account** means signed in, otherwise `401` with `code: "S
 | My details | `GET` `PATCH /me` | Account |
 | My measurements | `GET` `PUT` `DELETE /me/measurements` | Account |
 | Saved pieces | `GET` `POST` `DELETE /me/saved`, `POST /me/saved/sync`, `DELETE /me/saved/{product}/{colour}` | Account |
+| A brand and its size charts | `GET /brands/{id}` | Anyone |
 | Cart | `GET` `DELETE /cart`, `POST /cart/items`, `PATCH` `DELETE /cart/items/{id}` | Account |
 | Check out | `POST /orders` | Account |
 | My orders | `GET /orders`, `GET /orders/{id}` | Account |
@@ -203,7 +204,11 @@ to show them.
 }
 ```
 
-`measured` lists what was typed from a tape measure. Keep it: only those may be called the shopper's
+Four more are optional: `height` and `inseam` in **cm** (100–230, 40–120), `foot_length` and `foot_width` in
+**mm** (150–350, 60–140). One that is **not sent keeps its saved value**, so a page that does not know them
+cannot wipe them. `null` clears it. In replies they are `null` when empty.
+
+`measured` lists what was typed from a tape measure, and may name any of the eight. Keep it: only those may be called the shopper's
 own size. `GET` returns `data.measurements`, or `null` when nothing is saved. On sign-in, load it into
 the fitting room. The size chart is already in each product's `sizes[].garment`.
 
@@ -233,6 +238,9 @@ Every product now has `stock`: how many are left of each colour in each size.
 `0` means sold out: show the size, but disable it. The site's `productSchema` drops keys it does not
 know, so add it: `stock: z.record(z.string(), z.record(z.string(), z.number())).default({})`.
 
+Products may also carry `tolerance`, `stretchPercent`, `toeShape`, `brand: { id, name }` and, on a shoe size,
+`footWidthMm`. Each is left out when nobody has said.
+
 Product replies may be up to a minute old in the browser. The cart and checkout always check the real number.
 
 ---
@@ -259,7 +267,9 @@ Product replies may be up to a minute old in the browser. The cart and checkout 
   `UNAVAILABLE`, `NOT_PRICED`. Show the message on that line. It is not added up.
 - Use `can_check_out` for the checkout button.
 
-`POST /cart/items` refuses with `409` and one of the same codes, plus `in_stock`.
+`POST /cart/items` and `PATCH /cart/items/{id}` refuse with `409` and a `code`: one of those above, plus
+`in_stock`. Two more: `CART_FULL` (100 different pieces) and `TOO_MANY` (20 of one piece). A piece that does not exist answers
+`404 PIECE_NOT_FOUND`. `POST` adds to the number, `PATCH` sets it. The cart has no request limit.
 
 **"Add the whole look"** in the lookbook: call it once for each piece.
 

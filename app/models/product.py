@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
 from app.models.base_models import BaseModel
+from app.models.brand import Brand
 
 CATEGORIES = ("tops", "bottoms", "shoes", "accessories")
 # What a product can honestly do. UI actions key off this, never off category.
@@ -35,6 +36,12 @@ class Product(BaseModel):
     material = Column(String(200), nullable=False)
     # Null when the seller has not said. The UI must not guess.
     stretch = Column(String(8), nullable=True)
+
+    # Finer sizing. Null means nobody has said, and the shop then says so instead of guessing.
+    tolerance = Column(JSONB(none_as_null=True), nullable=True)        # {point: cm more or less}
+    stretch_percent = Column(JSONB(none_as_null=True), nullable=True)  # {across, along}
+    toe_shape = Column(String(8), nullable=True)                       # Shoes only
+    brand_id = Column(String(64), ForeignKey("brands.id"), nullable=True, index=True)
 
     price_amount = Column(Numeric(12, 2), nullable=False, default=0)
     currency = Column(String(3), nullable=False, default="NGN")
@@ -56,6 +63,7 @@ class Product(BaseModel):
     is_active = Column(Boolean, nullable=False, default=True, index=True)
     sort_order = Column(Integer, nullable=False, default=0)
 
+    brand = relationship(Brand)
     colourways = relationship(
         "ProductColourway",
         back_populates="product",
@@ -68,6 +76,7 @@ class Product(BaseModel):
         CheckConstraint("category IN ('tops', 'bottoms', 'shoes', 'accessories')", name="ck_products_category"),
         CheckConstraint("stretch IS NULL OR stretch IN ('none', 'low', 'high')", name="ck_products_stretch"),
         CheckConstraint("price_amount >= 0", name="ck_products_price"),
+        CheckConstraint("toe_shape IS NULL OR toe_shape IN ('round', 'almond', 'square', 'pointed')", name="ck_products_toe_shape"),
     )
 
 

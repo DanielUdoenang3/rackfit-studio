@@ -22,7 +22,7 @@ from app.services.shop_settings import read_settings
 from app.services.stock import read_stock
 from app.utils.custom_response import error_response, success_response
 
-MAX_LINES = 50
+MAX_LINES = 100  # The website's own basket holds 60, and moves in on top of what is here
 CURRENCY = "NGN"
 
 
@@ -120,6 +120,11 @@ def _reply(db: Session, customer: Customer, message: str):
     return success_response(status_code=status.HTTP_200_OK, message=message, data=_cart(db, customer))
 
 
+def _refuse(code: str, message: str):
+    """Always 409: the website reads that as "no" and goes on, and anything else as a fault."""
+    error_response(status_code=status.HTTP_409_CONFLICT, message=message, data={"code": code})
+
+
 def _short(line_left: int):
     problem = "NOT_ENOUGH" if line_left > 0 else "SOLD_OUT"
     error_response(
@@ -143,9 +148,12 @@ async def add_to_cart(data: CartAdd, db: Session, customer: Customer):
         return error_response(
             status_code=status.HTTP_409_CONFLICT, message=problem_message(problem, left), data={"code": problem, "in_stock": left}
         )
-    lines = db.execute(select(func.count()).select_from(CartItem).where(CartItem.customer_id == customer.id)).scalar_one()
-    if lines >= MAX_LINES:
-        return error_response(status_code=status.HTTP_400_BAD_REQUEST, message=f"A cart holds up to {MAX_LINES} different pieces.")
+    others = db.execute(
+        select(func.count()).select_from(CartItem)
+        .where(CartItem.customer_id == customer.id, ~((CartItem.colourway_id == colourway.id) & (CartItem.size_id == data.size_id)))
+    ).scalar_one()
+    if others >= MAX_LINES:
+        return _refuse("CART_FULL", f"A cart holds up to {MAX_LINES} different pieces.")
 
     quantity = db.execute(
         insert(CartItem).values(customer_id=customer.id, colourway_id=colourway.id, size_id=data.size_id, quantity=data.quantity)
@@ -157,7 +165,7 @@ async def add_to_cart(data: CartAdd, db: Session, customer: Customer):
         _short(left)
     if quantity > MAX_PER_LINE:
         db.rollback()
-        return error_response(status_code=status.HTTP_400_BAD_REQUEST, message=f"You can buy up to {MAX_PER_LINE} of one piece.")
+        return _refuse("TOO_MANY", f"You can buy up to {MAX_PER_LINE} of one piece.")
     db.commit()
     return _reply(db, customer, "Added to your cart.")
 

@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.controller.product import get_product_controller, list_products_controller
+from app.schema.replies import ProductReply, ProductsReply
 
 product_router = APIRouter(prefix="/products", tags=["Products"])
 
@@ -8,7 +9,7 @@ product_router.add_api_route(
     "",
     endpoint=list_products_controller,
     methods=["GET"],
-    response_model=None,
+    response_model=ProductsReply,
     summary="List products",
     description="""
 Active products for the shop, each in exactly the shape of the frontend's `productSchema`
@@ -25,7 +26,7 @@ product_router.add_api_route(
     "/{product_id}",
     endpoint=get_product_controller,
     methods=["GET"],
-    response_model=None,
+    response_model=ProductReply,
     summary="Get one product",
     description="One active product by its id (slug), e.g. `halo-bomber`. `404` if missing or hidden. Cached for up to 5 minutes; admin changes clear it at once.",
 )

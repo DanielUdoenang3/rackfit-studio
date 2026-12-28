@@ -13,6 +13,7 @@ from app.api.controller.admin.product import (
     import_products_controller, list_products_controller, update_colourway_controller, update_product_controller,
     upload_colour_picture_controller, upload_garment_image_controller,
 )
+from app.schema.replies import AdminProductReply, AdminProductsReply
 
 admin_product_router = APIRouter(prefix="/products", tags=["Admin Products"])
 
@@ -21,6 +22,8 @@ admin_product_router = APIRouter(prefix="/products", tags=["Admin Products"])
 admin_product_router.add_api_route(
     "",
     endpoint=list_products_controller,
+    response_model=AdminProductsReply,
+    response_model_exclude_unset=True,
     methods=["GET"],
     summary="List products",
     description="All products, including hidden ones. Paginated; filter with `search`, `category` and `is_active`.",
@@ -29,6 +32,8 @@ admin_product_router.add_api_route(
 admin_product_router.add_api_route(
     "",
     endpoint=create_product_controller,
+    response_model=AdminProductReply,
+    response_model_exclude_unset=True,
     methods=["POST"],
     status_code=201,
     summary="Create a product",
@@ -59,6 +64,8 @@ Colourways are matched by id: existing ones keep their pictures.
 admin_product_router.add_api_route(
     "/{product_id}",
     endpoint=get_product_controller,
+    response_model=AdminProductReply,
+    response_model_exclude_unset=True,
     methods=["GET"],
     summary="Get a product",
     description="`product_id` is the product's id (e.g. `halo-bomber`) or its `uuid`.",
@@ -67,6 +74,8 @@ admin_product_router.add_api_route(
 admin_product_router.add_api_route(
     "/{product_id}",
     endpoint=update_product_controller,
+    response_model=AdminProductReply,
+    response_model_exclude_unset=True,
     methods=["PATCH"],
     summary="Update a product",
     description="""

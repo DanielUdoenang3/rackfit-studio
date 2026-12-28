@@ -10,6 +10,7 @@ from app.api.controller.customer.shopping import (
     get_order_controller, list_orders_controller, pay_order_controller, paystack_webhook_controller,
     remove_from_cart_controller, set_quantity_controller, verify_payment_controller,
 )
+from app.schema.replies import CartReply
 
 cart_router = APIRouter(prefix="/cart", tags=["Cart"])
 order_router = APIRouter(prefix="/orders", tags=["Orders"])
@@ -19,6 +20,7 @@ payment_router = APIRouter(tags=["Payments"])
 
 cart_router.add_api_route(
     "", endpoint=get_cart_controller, methods=["GET"],
+    response_model=CartReply, response_model_exclude_unset=True,
     summary="My cart",
     description="""
 Every reply about the cart is the whole cart, with today's prices, stock, the delivery fee and the total.
@@ -29,16 +31,20 @@ A line that cannot be bought carries `problem` (`SOLD_OUT`, `NOT_ENOUGH`, `UNAVA
 )
 cart_router.add_api_route(
     "/items", endpoint=add_to_cart_controller, methods=["POST"],
+    response_model=CartReply, response_model_exclude_unset=True,
     summary="Add a piece",
     description="**Body:** `product_id`, `colour_id`, `size_id`, `quantity` (default 1). Adding the same piece again raises its quantity.",
 )
 cart_router.add_api_route(
-    "/items/{item_id}", endpoint=set_quantity_controller, methods=["PATCH"], summary="Change the quantity",
+    "/items/{item_id}", endpoint=set_quantity_controller, methods=["PATCH"],
+    response_model=CartReply, response_model_exclude_unset=True, summary="Change the quantity",
 )
 cart_router.add_api_route(
-    "/items/{item_id}", endpoint=remove_from_cart_controller, methods=["DELETE"], summary="Remove a piece",
+    "/items/{item_id}", endpoint=remove_from_cart_controller, methods=["DELETE"],
+    response_model=CartReply, response_model_exclude_unset=True, summary="Remove a piece",
 )
-cart_router.add_api_route("", endpoint=clear_cart_controller, methods=["DELETE"], summary="Empty the cart")
+cart_router.add_api_route("", endpoint=clear_cart_controller, methods=["DELETE"],
+    response_model=CartReply, response_model_exclude_unset=True, summary="Empty the cart")
 
 # ─── ORDERS ─────────────────────────────────────────────────────────────────────
 

@@ -11,9 +11,10 @@ from typing import Optional
 
 from fastapi import UploadFile, status
 from pydantic import ValidationError
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.models.brand import Brand
 from app.models.product import CATEGORIES, Product, ProductColourway
 from app.schema.product import (
     ColourwayCreate, ColourwayUpdate, ProductCreate, ProductFields, ProductImport, ProductUpdate,
@@ -65,6 +66,16 @@ def _validation_failed(error: ValidationError):
     error_response(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, message="Validation error.", data={"errors": errors})
 
 
+def _check_brands(db: Session, *products: ProductFields) -> None:
+    """422 for a brand that does not exist, naming the field like every other mistake."""
+    asked = {p.brand_id for p in products if p.brand_id}
+    unknown = asked - set(db.scalars(select(Brand.id).where(Brand.id.in_(asked)))) if asked else set()
+    if unknown:
+        error_response(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, message="Validation error.", data={"errors": [
+            {"field": "brandId", "message": f"There is no brand '{brand}'. Add it first."} for brand in sorted(unknown)
+        ]})
+
+
 def _apply(product: Product, fields: ProductFields) -> None:
     """Copies validated product fields onto the row. Nested data is stored camelCase, as served."""
     product.slug = fields.id
@@ -73,6 +84,10 @@ def _apply(product: Product, fields: ProductFields) -> None:
     product.summary = fields.summary.strip()
     product.material = fields.material.strip()
     product.stretch = fields.stretch
+    product.tolerance = dict(fields.tolerance) if fields.tolerance else None
+    product.stretch_percent = fields.stretch_percent.model_dump() if fields.stretch_percent else None
+    product.toe_shape = fields.toe_shape
+    product.brand_id = fields.brand_id or None
     product.price_amount = fields.price.amount
     product.currency = fields.price.currency
     product.price_placeholder = fields.price.placeholder
@@ -97,6 +112,10 @@ def _current_fields(product: Product) -> dict:
         "summary": product.summary,
         "material": product.material,
         "stretch": product.stretch,
+        "tolerance": product.tolerance,
+        "stretch_percent": product.stretch_percent,
+        "toe_shape": product.toe_shape,
+        "brand_id": product.brand_id,
         "price": {"amount": product.price_amount, "currency": product.currency, "placeholder": product.price_placeholder},
         "hero": product.hero,
         "fresh": product.fresh,
@@ -110,6 +129,9 @@ def _current_fields(product: Product) -> dict:
         "is_active": product.is_active,
         "sort_order": product.sort_order,
     }
+
+
+FINER_SIZING = ("tolerance", "stretch_percent", "toe_shape", "brand_id")
 
 
 def _order(colour: ColourwayCreate, position: int) -> int:
@@ -173,6 +195,7 @@ async def list_products(
 
 async def create_product(data: ProductCreate, db: Session, cache: Cache):
     _ensure_unique_slug(db, data.id)
+    _check_brands(db, data)
     product = Product()
     _apply(product, data)
     for position, colour in enumerate(data.colorways):
@@ -198,6 +221,7 @@ async def update_product(product_id: str, data: ProductUpdate, db: Session, cach
         _validation_failed(error)
     if fields.id != old_slug:
         _ensure_unique_slug(db, fields.id, exclude_id=product.id)
+    _check_brands(db, fields)
     _apply(product, fields)
     db.commit()
     db.refresh(product)
@@ -224,11 +248,13 @@ async def import_products(data: ProductImport, db: Session, cache: Cache):
 
     A real price is never replaced by a sample one. The frontend's catalogue holds sample prices,
     so without this, importing it a second time would undo every price an admin has set.
+    Finer sizing (tolerance, stretchPercent, toeShape, brandId) that is not sent is kept too.
     """
     ids = [p.id for p in data.products]
     if len(set(ids)) != len(ids):
         return error_response(status_code=status.HTTP_400_BAD_REQUEST, message="The same product id appears twice.")
 
+    _check_brands(db, *data.products)
     existing = {
         p.slug: p
         for p in db.query(Product).options(with_colours_and_stock()).filter(Product.slug.in_(ids)).all()
@@ -242,6 +268,12 @@ async def import_products(data: ProductImport, db: Session, cache: Cache):
             created.append(item.id)
         else:
             updated.append(item.id)
+            kept = {f: getattr(product, f) for f in FINER_SIZING if f not in item.model_fields_set}
+            try:  # Checked again: what is kept may not suit what was sent
+                item = ProductCreate.model_validate({**item.model_dump(exclude_unset=True), **kept})
+            except ValidationError as error:
+                db.rollback()
+                _validation_failed(error)
             if item.price.placeholder and not product.price_placeholder:
                 item.price = item.price.model_copy(update={
                     "amount": product.price_amount, "currency": product.currency, "placeholder": False,

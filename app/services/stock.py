@@ -125,10 +125,14 @@ async def low_stock(db: Session, at_most: int = 5):
         select(Product).options(selectinload(Product.colourways).selectinload(ProductColourway.stock_items))
         .where(Product.is_active.is_(True)).order_by(Product.sort_order, Product.name)
     ).scalars().all()
-    items = [
-        {"product_id": p.slug, "name": p.name, "colour_id": colour, "size_id": size, "quantity": quantity}
-        for p in products for colour, sizes in stock_map(p).items() for size, quantity in sizes.items() if quantity <= at_most
-    ]
+    items = []
+    for p in products:
+        colours, sizes = {c.slug: c.label for c in p.colourways}, {s["id"]: s["label"] for s in p.sizes or []}
+        items += [
+            {"product_id": p.slug, "product_name": p.name, "colour_id": colour, "colour_label": colours[colour],
+             "size_id": size, "size_label": sizes[size], "quantity": quantity}
+            for colour, left in stock_map(p).items() for size, quantity in left.items() if quantity <= at_most
+        ]
     items.sort(key=lambda i: i["quantity"])
     return success_response(
         status_code=status.HTTP_200_OK, message="Low stock retrieved successfully.", data={"items": items, "total": len(items)}
