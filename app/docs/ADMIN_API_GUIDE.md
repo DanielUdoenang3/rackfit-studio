@@ -402,8 +402,13 @@ the import are removed. The shop's own catalogue entries can be sent as they are
 
 ```json
 { "status": "success", "status_code": 200, "message": "Imported 2 products.",
-  "data": { "created": ["cloud-runner"], "updated": ["halo-bomber"] } }
+  "data": { "created": ["cloud-runner"], "updated": ["halo-bomber"], "prices_kept": ["halo-bomber"] } }
 ```
+
+**A real price is never replaced by a sample one.** If a piece already has a real price
+(`placeholder: false`) and the import sends a sample (`placeholder: true`), the real price stays and
+the id is listed in `prices_kept`. Everything else on the piece is updated. Stock is not touched for
+colours that stay.
 
 On the server, the same import can load garment pictures from a folder in one step:
 
@@ -792,10 +797,28 @@ in and change it with `POST /auth/change-password`. When they leave,
 `POST /auth/admins/{id}/deactivate` blocks them immediately.
 
 ### Scenario 8: Opening the shop for the first time
-1. `PATCH /admin/settings` `{ "delivery_fee": 2500 }`.
-2. Import the catalogue. Its prices are samples in dollars, and **a piece not priced in `NGN` cannot be
-   bought**: `PATCH /admin/products/{id}` with `{ "price": { "amount": 45000, "currency": "NGN", "placeholder": false } }`.
-3. `PUT /admin/products/{id}/stock` for each piece.
+Until the pieces are in the database, `POST /cart/items` answers `404 PIECE_NOT_FOUND` for everything.
+
+1. Import the catalogue (`POST /admin/products/import`, or **Add the studio pieces** in the dashboard).
+2. Give each piece its real price. **A sample price, or one not in `NGN`, cannot be bought**
+   (`409 NOT_PRICED`): `PATCH /admin/products/{id}` with
+   `{ "price": { "amount": 45000, "currency": "NGN", "placeholder": false } }`.
+3. `PUT /admin/products/{id}/stock` for each piece. Stock starts at 0 (`409 SOLD_OUT`).
+4. `PATCH /admin/settings` `{ "delivery_fee": 2500 }`. Without it checkout answers `503 CHECKOUT_CLOSED`.
+
+One command does all four through this API, and is safe to run again:
+
+```bash
+python app/scripts/open_shop.py catalogue.json --email you@example.com \
+    --stock 10 --delivery-fee 2500 --use-catalogue-prices
+python app/scripts/check_shop.py catalogue.json      # Says what is still missing
+```
+
+If the live API cannot be reached from your computer, fill the database in `.env` directly instead:
+`python -m app.scripts.populate_db catalogue.json --stock 10 --delivery-fee 2500 --use-catalogue-prices`.
+
+`--use-catalogue-prices` sells at the prices written in `catalogue.json`. Leave it out to set prices
+yourself: pieces without a real price are then left without stock. It asks for the admin password.
 
 ### Scenario 9: An order from start to finish
 Filter `status=paid`, pack it, `PATCH` `{ "status": "shipped", "admin_note": "GIG 123" }`, then `{ "status": "delivered" }` when it

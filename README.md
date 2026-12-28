@@ -431,7 +431,7 @@ app/
 ├── schema/                     Pydantic schemas (product.py mirrors the frontend's catalogue contract)
 ├── utils/                      Settings, database, cache, failures, Cloudinary, tokens, middleware
 ├── templates/emails/           Email templates (Jinja2)
-├── scripts/                    create_admin.py, import_catalogue.py
+├── scripts/                    create_admin.py, import_catalogue.py, open_shop.py, check_shop.py, populate_db.py
 └── docs/                       Frontend integration guides
 alembic/                        Migrations
 tests/                          pytest suite
@@ -509,7 +509,8 @@ Recommendations:
 | App exits with `SESSION_SECRET must be set...` | Add `SESSION_SECRET` / `SECRET_KEY` (≥ 32 chars) to `.env` |
 | `... looks like a comment` at startup | A `# comment` is on the same line as a value in `.env` |
 | `CHECKOUT_CLOSED` at checkout | No delivery fee yet: `PATCH /admin/settings` |
-| `NOT_PRICED` in the cart | The product's currency is not `NGN` |
+| `PIECE_NOT_FOUND` for every piece | The products table is empty. Run `app/scripts/open_shop.py` (Scenario 8 in the admin guide) |
+| `NOT_PRICED` in the cart | The price is still a sample (`placeholder: true`) or is not in `NGN` |
 | Everything is sold out | Stock starts at 0. Enter it with `PUT /admin/products/{id}/stock` |
 | No emails arrive | `RESEND_API_KEY` or `RESEND_EMAIL` is missing, or the sender's domain is not verified in Resend. See the log |
 | Orders stay `processing` after paying | The webhook address is not set in Paystack, and the shop's `/payment/verify` page does not call the API |

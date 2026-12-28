@@ -277,7 +277,7 @@ async def test_import_creates_updates_and_keeps_pictures(client, cache, super_ad
     first = await client.post("/api/v1/admin/products/import", headers=headers,
                               json={"products": [product_input(), shoe_input()]})
     assert first.status_code == 200
-    assert first.json()["data"] == {"created": ["halo-bomber", "cloud-runner"], "updated": []}
+    assert first.json()["data"] == {"created": ["halo-bomber", "cloud-runner"], "updated": [], "prices_kept": []}
     await client.post("/api/v1/admin/products/halo-bomber/colourways/lilac/garment-image", headers=headers,
                       files={"file": ("l.png", transparent_png(), "image/png")})
 
@@ -285,7 +285,7 @@ async def test_import_creates_updates_and_keeps_pictures(client, cache, super_ad
     changed = product_input(name="Halo Bomber II")
     changed["colorways"] = [changed["colorways"][0], {"id": "sand", "label": "Sand", "hex": "#d8c3a5", "trimHex": "#8a7a62"}]
     second = await client.post("/api/v1/admin/products/import", headers=headers, json={"products": [changed]})
-    assert second.json()["data"] == {"created": [], "updated": ["halo-bomber"]}
+    assert second.json()["data"] == {"created": [], "updated": ["halo-bomber"], "prices_kept": []}
 
     product = (await client.get("/api/v1/products/halo-bomber")).json()["data"]
     assert product["name"] == "Halo Bomber II"

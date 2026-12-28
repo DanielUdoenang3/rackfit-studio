@@ -221,6 +221,9 @@ async def import_products(data: ProductImport, db: Session, cache: Cache):
     Creates or replaces products by id, all in one transaction. Colourways are matched by id:
     existing ones keep their uploaded pictures, new ones are added, and ones missing from the
     import are removed.
+
+    A real price is never replaced by a sample one. The frontend's catalogue holds sample prices,
+    so without this, importing it a second time would undo every price an admin has set.
     """
     ids = [p.id for p in data.products]
     if len(set(ids)) != len(ids):
@@ -230,7 +233,7 @@ async def import_products(data: ProductImport, db: Session, cache: Cache):
         p.slug: p
         for p in db.query(Product).options(with_colours_and_stock()).filter(Product.slug.in_(ids)).all()
     }
-    created, updated, removed_pictures = [], [], []
+    created, updated, prices_kept, removed_pictures = [], [], [], []
     for item in data.products:
         product = existing.get(item.id)
         if product is None:
@@ -239,6 +242,11 @@ async def import_products(data: ProductImport, db: Session, cache: Cache):
             created.append(item.id)
         else:
             updated.append(item.id)
+            if item.price.placeholder and not product.price_placeholder:
+                item.price = item.price.model_copy(update={
+                    "amount": product.price_amount, "currency": product.currency, "placeholder": False,
+                })
+                prices_kept.append(item.id)
         _apply(product, item)
 
         by_slug = {c.slug: c for c in product.colourways}
@@ -262,7 +270,7 @@ async def import_products(data: ProductImport, db: Session, cache: Cache):
     return success_response(
         status_code=status.HTTP_200_OK,
         message=f"Imported {len(ids)} products.",
-        data={"created": created, "updated": updated},
+        data={"created": created, "updated": updated, "prices_kept": prices_kept},
     )
 
 

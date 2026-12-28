@@ -47,8 +47,8 @@ def _problem(colourway: ProductColourway, size: Optional[dict], quantity: int, l
     product = colourway.product
     if not product.is_active or not colourway.available or size is None or not size.get("available", True):
         return "UNAVAILABLE"
-    if product.currency != CURRENCY or product.price_amount <= 0:
-        return "NOT_PRICED"  # Never charge 148 dollars as 148 naira
+    if product.currency != CURRENCY or product.price_amount <= 0 or product.price_placeholder:
+        return "NOT_PRICED"  # Never charge 148 dollars as 148 naira, or sell at a sample price
     if left <= 0:
         return "SOLD_OUT"
     return "NOT_ENOUGH" if left < quantity else None

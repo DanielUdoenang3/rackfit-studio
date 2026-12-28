@@ -15,7 +15,7 @@ from app.models.commerce import Order, StockItem
 from app.services import order_wakeup, order_worker
 from app.utils.background import finish_background
 from app.utils.settings import settings
-from tests.conftest import as_admin, new_customer, sign_in
+from tests.conftest import as_admin, new_customer, product_input, sign_in
 
 PAYSTACK = "https://api.paystack.co"
 LILAC = {"product_id": "halo-bomber", "colour_id": "lilac", "size_id": "m"}
@@ -68,6 +68,7 @@ def paystack():
 def shop(product, paystack, db):
     """Halo Bomber at 45,000 naira with 3 in lilac M and 1 in XXL, delivery 2,500."""
     set_stock(db, m=3, xxl=1)
+    real_price(db)
     from app.models.commerce import ShopSettings
     db.add(ShopSettings(id=1, delivery_fee=FEE))
     db.commit()
@@ -79,6 +80,12 @@ def set_stock(db, **sizes):
     lilac = db.execute(select(ProductColourway).where(ProductColourway.slug == "lilac")).scalar_one()
     for size, quantity in sizes.items():
         db.add(StockItem(colourway_id=lilac.id, size_id=size, quantity=quantity))
+    db.commit()
+
+
+def real_price(db):
+    from app.models.product import Product
+    db.execute(update(Product).values(price_placeholder=False))
     db.commit()
 
 
@@ -195,6 +202,30 @@ async def test_a_dollar_price_is_never_charged_as_naira(client, redis_cache, sho
     assert code(await client.post("/api/v1/orders", json={"address": ADDRESS})) == "CART_CHANGED"
 
 
+async def test_a_sample_price_cannot_be_bought(client, redis_cache, shop):
+    sign_in(client)
+    await add(client)
+    url = "/api/v1/admin/products/halo-bomber"
+    await client.patch(url, headers=as_admin(), json={"price": {"amount": 37000, "currency": "NGN", "placeholder": True}})
+    assert code(await add(client)) == "NOT_PRICED"
+    assert code(await client.post("/api/v1/orders", json={"address": ADDRESS})) == "CART_CHANGED"
+    await client.patch(url, headers=as_admin(), json={"price": {"amount": 37000, "currency": "NGN", "placeholder": False}})
+    assert (await add(client)).status_code == 200
+
+
+async def test_importing_again_keeps_real_prices_and_stock(client, redis_cache, shop, db):
+    headers = as_admin()
+    sample = product_input()                                    # The catalogue's price is a sample
+    again = await client.post("/api/v1/admin/products/import", json={"products": [sample]}, headers=headers)
+    assert again.json()["data"]["prices_kept"] == ["halo-bomber"]
+    piece = (await client.get("/api/v1/products/halo-bomber")).json()["data"]
+    assert piece["price"]["placeholder"] is False and piece["stock"]["lilac"]["m"] == 3
+    sample["price"] = {"amount": 50000, "currency": "NGN", "placeholder": False}   # A real one does replace it
+    changed = await client.post("/api/v1/admin/products/import", json={"products": [sample]}, headers=headers)
+    assert changed.json()["data"]["prices_kept"] == []
+    assert (await client.get("/api/v1/products/halo-bomber")).json()["data"]["price"]["amount"] == 50000
+
+
 # ─── Checkout ───────────────────────────────────────────────────────────────────
 
 async def test_buying_from_cart_to_paid(client, cache, shop, db, outbox):
@@ -257,6 +288,7 @@ async def test_checkout_refusals(client, redis_cache, shop, db):
 
 async def test_checkout_waits_for_a_delivery_fee_and_a_paystack_key(client, redis_cache, product, paystack, db, monkeypatch):
     set_stock(db, m=3)
+    real_price(db)
     sign_in(client)
     assert code(await check_out(client)) == "CHECKOUT_CLOSED"
     assert left(db) == 3
