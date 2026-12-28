@@ -3,6 +3,7 @@ Photo try-on: the six requests and the ten rules, including every case the integ
 (Section 9) says must be tested by hand.
 """
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 
@@ -491,6 +492,23 @@ async def test_retries_then_succeeds_with_the_same_key(client, redis_cache, prod
     assert response.status_code == 202
     keys = {call.request.headers["Idempotency-Key"] for call in route.calls}
     assert route.call_count == 3 and len(keys) == 1
+
+
+async def test_clothsys_reason_is_logged_but_never_shown(client, redis_cache, product, live, caplog):
+    """START_FAILED is retried three times. Our log says why; the shopper only sees our own message."""
+    with_customer(client)
+    with respx.mock(assert_all_called=False) as router:
+        mock_clothsy(router)
+        route = router.post(f"{CLOTHSY}/tryons").mock(return_value=httpx.Response(
+            502, json={"error": "The try-on could not be started.", "code": "START_FAILED"}))
+        response = await start(client)
+    assert route.call_count == 3 and response.status_code == 502
+    assert response.json()["data"]["code"] == "PROVIDER_UNAVAILABLE"
+    assert "START_FAILED: The try-on could not be started." in caplog.text
+    assert "START_FAILED" not in response.text and "could not be started" not in response.text
+
+    sent = json.loads(route.calls[0].request.content)  # Exactly what Clothsy's documentation asks for
+    assert set(sent) == {"personImageId", "garmentImageId", "title", "consent"} and sent["consent"] is True
 
 
 async def test_long_retry_after_is_passed_on(client, redis_cache, product, live):

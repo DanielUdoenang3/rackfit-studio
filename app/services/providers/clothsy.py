@@ -75,6 +75,15 @@ def _their_code(body) -> Optional[str]:
     return None
 
 
+def _their_reason(body) -> str:
+    """Clothsy's code and explanation, on one short line for our log only. Shoppers never see it."""
+    if not isinstance(body, dict):
+        return "no reason given"
+    text = body.get("error") or body.get("message")
+    parts = [_their_code(body), text if isinstance(text, str) else None]
+    return " ".join(": ".join(p for p in parts if p).split())[:200] or "no reason given"
+
+
 def map_error(status_code: int, body) -> str:
     """Turns a Clothsy error into one of our codes (Appendix B)."""
     code = _their_code(body)
@@ -133,20 +142,21 @@ class ClothsyProvider:
                     except ValueError:
                         raise Failure("PROVIDER_UNAVAILABLE")
                 last_status = response.status_code
+                try:
+                    body = response.json()
+                except ValueError:
+                    body = None
+                reason = _their_reason(body)
                 if response.status_code not in RETRY_STATUSES:
-                    try:
-                        body = response.json()
-                    except ValueError:
-                        body = None
                     code = map_error(response.status_code, body)
-                    log.warning("clothsy %s %s: %s -> %s", method, path, response.status_code, code)
+                    log.warning("clothsy %s %s: %s -> %s (%s)", method, path, response.status_code, code, reason)
                     if code == "INVALID_IMAGE_ID":
                         raise ImageIdExpired()
                     raise Failure(code)
                 wait = _retry_after(response)
                 if wait is not None and wait > MAX_HONOURED_WAIT:
                     raise Failure("RATE_LIMITED", retry_after_seconds=wait)
-                log.warning("clothsy %s %s: %s (attempt %d)", method, path, response.status_code, attempt + 1)
+                log.warning("clothsy %s %s: %s (attempt %d, %s)", method, path, response.status_code, attempt + 1, reason)
             if attempt < len(RETRY_WAITS):
                 await asyncio.sleep(RETRY_WAITS[attempt])
 
